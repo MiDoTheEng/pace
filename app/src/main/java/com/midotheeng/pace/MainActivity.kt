@@ -362,10 +362,10 @@ private fun OnWatchList(prefs: Prefs) {
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(d.name, color = Fg, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val aod = lib?.let { FaceLibrary.hasAod(it) }
+                val aod = lib?.let { FaceLibrary.aod(it) }
                 Text(
                     (if (d.builtIn) "Came with the watch" else if (d.fromPace) "Added by Pace" else "Added by Nothing X") +
-                        when (aod) { true -> " · AOD ✓"; false -> " · no AOD"; null -> "" },
+                        when (aod) { AodState.CLOCK -> " · AOD ✓"; AodState.EMPTY -> " · AOD empty"; AodState.NONE -> " · no AOD"; null -> "" },
                     color = Dim, fontSize = 11.sp,
                 )
             }
@@ -504,6 +504,8 @@ private fun FaceGallery(prefs: Prefs, onStore: () -> Unit) {
     }
     Panel {
         Section("WATCH FACES")
+        PillButton("GET FACES", Red, Modifier.fillMaxWidth()) { onStore() }
+        Spacer(Modifier.height(10.dp))
         if (faces.isEmpty()) {
             Text("Get faces from the Face Store. They're kept here so you can switch with one tap.", color = Dim, fontSize = 13.sp)
             Spacer(Modifier.height(10.dp))
@@ -529,21 +531,7 @@ private fun FaceGallery(prefs: Prefs, onStore: () -> Unit) {
                     Spacer(Modifier.height(6.dp))
                     Text(name, color = Fg, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(if (active) "ON WATCH" else "TAP TO USE", color = if (active) Red else Dim, fontFamily = Mono, fontSize = 9.sp)
-                    if (FaceLibrary.hasAod(f)) Text("AOD ✓", color = Green, fontFamily = Mono, fontSize = 9.sp)
-                }
-            }
-            item {
-                Column(
-                    Modifier.width(104.dp).clip(RoundedCornerShape(18.dp)).background(Line)
-                        .clickable { onStore() }.padding(10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(Modifier.size(64.dp).clip(CircleShape).background(Bg), contentAlignment = Alignment.Center) {
-                        Text("+", color = Red, fontSize = 30.sp)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text("Get faces", color = Fg, fontSize = 12.sp)
-                    Text("FACE STORE", color = Dim, fontFamily = Mono, fontSize = 9.sp)
+                    if (FaceLibrary.aod(f) == AodState.CLOCK) Text("AOD ✓", color = Green, fontFamily = Mono, fontSize = 9.sp)
                 }
             }
         }

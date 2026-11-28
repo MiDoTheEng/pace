@@ -148,9 +148,18 @@ class WatchService : Service(), WatchEvents {
             watch.state != LinkState.READY -> "Connect the watch first, then try again."
             faces.busy -> "Already installing a face, please wait."
             else -> {
-                // keep a copy so it shows up in the face gallery on the main page
-                try { if (uri.scheme != "file") FaceLibrary.save(this, shown, bytes!!) } catch (_: Exception) {}
-                watch.handler.post { faces.start(bytes!!, shown) }
+                var data = bytes!!
+                // No always-on screen (or an empty one)? Build one from the face's own clock.
+                if (prefs.sp.getBoolean("auto_aod", true) && Aod.state(data) != AodState.CLOCK) {
+                    Aod.make(data)?.let { data = it }
+                }
+                // keep the (possibly improved) copy so it shows up in the face gallery
+                try {
+                    if (uri.scheme == "file") { val f = java.io.File(uri.path!!); if (f.parentFile == FaceLibrary.dir(this)) f.writeBytes(data) }
+                    else FaceLibrary.save(this, shown, data)
+                } catch (_: Exception) {}
+                val send = data
+                watch.handler.post { faces.start(send, shown) }
                 "Starting…"
             }
         }

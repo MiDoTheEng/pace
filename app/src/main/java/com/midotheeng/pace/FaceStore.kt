@@ -41,35 +41,73 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-/** A face from the community catalog (fmc.tools, mirrored on GitHub). */
-data class StoreFace(val id: String, val name: String, val downloads: Int, val binUrl: String, val previewUrl: String?)
+/** A face from the community catalog (fmc.tools, previews via the GitHub mirror when possible). */
+data class StoreFace(
+    val id: String, val name: String, val downloads: Int, val binUrl: String, val previewUrl: String?,
+    val author: String = "", val likes: Int = 0, val created: String = "",
+)
+
+enum class StoreSort(val label: String) { POPULAR("Popular"), LIKED("Most liked"), NEWEST("Newest"), CREATOR("Creator A–Z") }
 
 object Catalog {
     private const val API = "https://fmc.tools"
     private const val MIRROR = "https://raw.githubusercontent.com/raunak51299/fmc-backup/main"
-    private var mirror: List<StoreFace>? = null
+    @Volatile private var all: List<StoreFace>? = null
 
-    /**
-     * One page of faces, most popular first. Uses the GitHub mirror first (fast CDN),
-     * and the fmc.tools site if the mirror can't be reached.
-     */
-    fun page(page: Int, query: String, perPage: Int = 60): List<StoreFace> {
-        val all = mirror ?: try { loadMirror().also { mirror = it } } catch (e: Exception) { null }
-        if (all != null) return all.filter { query.isBlank() || it.name.contains(query.trim(), true) }.drop((page - 1) * perPage).take(perPage)
-        val q = query.trim().replace("'", "")
-        val filter = if (q.isEmpty()) "(published = true)" else "(published = true && name ~ '$q')"
-        val url = "$API/api/collections/watchfaces/records?filter=${enc(filter)}&sort=-downloads&perPage=$perPage&page=$page&skipTotal=1"
-        val text = get(url).toString(Charsets.UTF_8)
-        val arr = if (text.trimStart().startsWith("[")) JSONArray(text) else JSONObject(text).getJSONArray("items")
-        return (0 until arr.length()).map { i ->
-            val o = arr.getJSONObject(i)
-            val id = o.getString("id")
-            StoreFace(
-                id, o.optString("name").trim().ifBlank { "Face" }, o.optInt("downloads"),
-                "$API/api/files/watchfaces/$id/${enc(o.getString("bin"))}",
-                o.optString("preview").takeIf { it.isNotBlank() }?.let { "$API/api/files/watchfaces/$id/${enc(it)}" },
-            )
+    /** Whole catalog (about a thousand faces), cached on the phone for 12 hours. */
+    fun all(ctx: Context, refresh: Boolean = false): List<StoreFace> {
+        all?.takeIf { !refresh }?.let { return it }
+        val cache = File(ctx.filesDir, "catalog.json")
+        if (!refresh && cache.exists() && System.currentTimeMillis() - cache.lastModified() < 12 * 3600_000L) {
+            try { return fromJson(JSONArray(cache.readText())).also { all = it } } catch (_: Exception) {}
         }
+        val mirror = try { loadMirror() } catch (_: Exception) { emptyList() }
+        val previews = mirror.associate { it.id to it.previewUrl }
+        val list = try {
+            loadLive().map { f -> previews[f.id]?.let { f.copy(previewUrl = it) } ?: f }
+        } catch (e: Exception) {
+            if (mirror.isEmpty()) { if (cache.exists()) return fromJson(JSONArray(cache.readText())).also { all = it }; throw e }
+            mirror
+        }
+        try { cache.writeText(toJson(list).toString()) } catch (_: Exception) {}
+        all = list
+        return list
+    }
+
+    fun sorted(list: List<StoreFace>, sort: StoreSort, query: String, author: String?): List<StoreFace> {
+        val q = query.trim()
+        val f = list.filter { (author == null || it.author == author) && (q.isEmpty() || it.name.contains(q, true) || it.author.contains(q, true)) }
+        return when (sort) {
+            StoreSort.POPULAR -> f.sortedByDescending { it.downloads }
+            StoreSort.LIKED -> f.sortedWith(compareByDescending<StoreFace> { it.likes }.thenByDescending { it.downloads })
+            StoreSort.NEWEST -> f.sortedByDescending { it.created }
+            StoreSort.CREATOR -> f.sortedWith(compareBy<StoreFace> { it.author.ifBlank { "~" }.lowercase() }.thenByDescending { it.downloads })
+        }
+    }
+
+    private fun loadLive(): List<StoreFace> {
+        val out = ArrayList<StoreFace>()
+        val fields = enc("id,name,bin,preview,downloads,likes_count,created,expand.owner.name")
+        for (page in 1..30) {
+            val url = "$API/api/collections/watchfaces/records?filter=${enc("(published = true)")}&sort=-downloads" +
+                "&perPage=200&page=$page&skipTotal=1&expand=owner&fields=$fields"
+            val text = get(url).toString(Charsets.UTF_8)
+            val arr = if (text.trimStart().startsWith("[")) JSONArray(text) else JSONObject(text).getJSONArray("items")
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val id = o.getString("id")
+                out.add(StoreFace(
+                    id, o.optString("name").trim().ifBlank { "Face" }, o.optInt("downloads"),
+                    "$API/api/files/watchfaces/$id/${enc(o.getString("bin"))}",
+                    o.optString("preview").takeIf { it.isNotBlank() }?.let { "$API/api/files/watchfaces/$id/${enc(it)}" },
+                    o.optJSONObject("expand")?.optJSONObject("owner")?.optString("name")?.trim().orEmpty(),
+                    o.optInt("likes_count"), o.optString("created"),
+                ))
+            }
+            if (arr.length() < 200) break
+        }
+        if (out.isEmpty()) throw RuntimeException("empty catalog")
+        return out
     }
 
     private fun loadMirror(): List<StoreFace> {
@@ -79,8 +117,20 @@ object Catalog {
             StoreFace(
                 o.getString("id"), o.optString("name").trim().ifBlank { "Face" }, o.optInt("downloads"),
                 "$MIRROR/${path(o.getString("skinsPath"))}", o.optString("previewsPath").takeIf { it.isNotBlank() }?.let { "$MIRROR/${path(it)}" },
+                o.optString("author").takeIf { it != "unknown" }.orEmpty(), 0, o.optString("created"),
             )
-        }.sortedByDescending { it.downloads }.toList()
+        }.toList()
+    }
+
+    private fun toJson(l: List<StoreFace>) = JSONArray().apply {
+        l.forEach { f -> put(JSONObject().put("id", f.id).put("n", f.name).put("d", f.downloads).put("b", f.binUrl)
+            .put("p", f.previewUrl ?: "").put("a", f.author).put("l", f.likes).put("c", f.created)) }
+    }
+
+    private fun fromJson(a: JSONArray) = (0 until a.length()).map { i ->
+        val o = a.getJSONObject(i)
+        StoreFace(o.getString("id"), o.getString("n"), o.optInt("d"), o.getString("b"), o.optString("p").ifBlank { null },
+            o.optString("a"), o.optInt("l"), o.optString("c"))
     }
 
     private fun path(p: String) = p.split("/").joinToString("/") { enc(it) }
@@ -141,37 +191,27 @@ fun FaceImage(url: String?, file: File?, size: Dp, sample: Int, fallback: String
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FaceStoreDialog(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val status by Live.face.collectAsState()
-    var query by remember { mutableStateOf("") }
-    val faces = remember { mutableStateListOf<StoreFace>() }
-    var page by remember { mutableIntStateOf(1) }
-    var loading by remember { mutableStateOf(false) }
-    var end by remember { mutableStateOf(false) }
+    val prefs = remember { Prefs(ctx) }
+    var all by remember { mutableStateOf<List<StoreFace>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
+    var sort by remember { mutableStateOf(StoreSort.POPULAR) }
+    var author by remember { mutableStateOf<String?>(null) }
     var chosen by remember { mutableStateOf<StoreFace?>(null) }
     var installing by remember { mutableStateOf(false) }
-    val grid = rememberLazyGridState()
+    var autoAod by remember { mutableStateOf(prefs.sp.getBoolean("auto_aod", true)) }
 
-    fun loadMore(reset: Boolean = false) {
-        if (loading || (end && !reset)) return
-        if (reset) { faces.clear(); page = 1; end = false }
-        loading = true; error = null
-        val p = page
-        scope.launch {
-            val got = withContext(Dispatchers.IO) { try { Catalog.page(p, query) } catch (e: Exception) { null } }
-            if (got == null) error = "Couldn't load faces. Check your internet connection."
-            else { faces.addAll(got.filter { f -> faces.none { it.id == f.id } }); if (got.isEmpty()) end = true; page = p + 1 }
-            loading = false
-        }
+    LaunchedEffect(Unit) {
+        val got = withContext(Dispatchers.IO) { try { Catalog.all(ctx) } catch (e: Exception) { null } }
+        if (got == null) error = "Couldn't load faces. Check your internet connection." else all = got
     }
-    LaunchedEffect(Unit) { loadMore(true) }
-    LaunchedEffect(query) { kotlinx.coroutines.delay(400); loadMore(true) }
-    val nearEnd by remember { derivedStateOf { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= faces.size - 9 } }
-    LaunchedEffect(nearEnd, faces.size) { if (nearEnd && faces.isNotEmpty()) loadMore() }
+    val shown = remember(all, sort, query, author) { all?.let { Catalog.sorted(it, sort, query, author) } ?: emptyList() }
 
     val pickFile = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
@@ -185,31 +225,46 @@ fun FaceStoreDialog(onDismiss: () -> Unit) {
                     TextButton(onClick = { pickFile.launch(arrayOf("*/*")) }) { Text("From file") }
                     TextButton(onClick = onDismiss) { Text("Close") }
                 }
-                Text("Community faces for the CMF Watch Pro 2 from fmc.tools. Tap one to put it on your watch.",
-                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search faces") }, modifier = Modifier.fillMaxWidth())
-                status?.let { Text(it, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
+                OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search faces or creators") }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(StoreSort.entries.size) { i ->
+                        val s = StoreSort.entries[i]
+                        FilterChip(selected = sort == s, onClick = { sort = s }, label = { Text(s.label) })
+                    }
+                }
+                author?.let { a ->
+                    InputChip(selected = true, onClick = { author = null }, label = { Text("By $a  ✕") })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("Add an always-on screen to faces that don't have one", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Switch(autoAod, { autoAod = it; prefs.sp.edit().putBoolean("auto_aod", it).apply() })
+                }
+                status?.let { Text(it, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp)) }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 6.dp)) }
                 Spacer(Modifier.height(8.dp))
-                LazyVerticalGrid(GridCells.Fixed(3), state = grid, modifier = Modifier.weight(1f),
+                if (all == null && error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                LazyVerticalGrid(GridCells.Fixed(3), modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(faces, key = { it.id }) { f ->
+                    items(shown, key = { it.id }) { f ->
                         Column(Modifier.clickable { chosen = f }, horizontalAlignment = Alignment.CenterHorizontally) {
                             FaceImage(f.previewUrl, null, 96.dp, 4, f.name)
                             Spacer(Modifier.height(4.dp))
                             Text(f.name, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                            Text("↓ ${f.downloads}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                if (f.author.isNotBlank()) f.author else "↓ ${f.downloads}",
+                                fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         }
     }
 
     chosen?.let { f ->
-        // Fetch the face file right away so we can say whether it has an always-on screen.
+        // Fetch the face file right away so we can say what its always-on screen looks like.
         var bin by remember(f.id) { mutableStateOf<ByteArray?>(null) }
         var binFailed by remember(f.id) { mutableStateOf(false) }
         LaunchedEffect(f.id) {
@@ -223,17 +278,24 @@ fun FaceStoreDialog(onDismiss: () -> Unit) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                     FaceImage(f.previewUrl, null, 220.dp, 1, f.name)
                     Spacer(Modifier.height(8.dp))
-                    Text("${f.downloads} downloads", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (f.author.isNotBlank()) {
+                        TextButton(onClick = { author = f.author; sort = StoreSort.POPULAR; query = ""; chosen = null }) { Text("by ${f.author} · more from them ›") }
+                    }
+                    Text("${f.downloads} downloads" + if (f.likes > 0) " · ${f.likes} likes" else "", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(4.dp))
                     val b = bin
+                    val st = remember(b) { b?.let { Aod.state(it) } }
+                    val canMake = remember(b) { b != null && Aod.state(b) != AodState.CLOCK && Aod.make(b) != null }
                     Text(
                         when {
-                            b != null && FaceFile.hasAod(b) -> "Always-on display: included ✓"
-                            b != null -> "Always-on display: not included"
-                            binFailed -> "Couldn't check always-on display"
+                            st == AodState.CLOCK -> "Always-on display: included ✓"
+                            st != null && canMake && autoAod -> "Always-on display: Pace will make one from this face ✓"
+                            st == AodState.EMPTY -> "Always-on display: the face has an empty one (black screen)"
+                            st == AodState.NONE -> "Always-on display: not included"
+                            binFailed -> "Couldn't check the always-on display"
                             else -> "Checking always-on display…"
                         },
-                        fontSize = 13.sp,
+                        fontSize = 13.sp, textAlign = TextAlign.Center,
                     )
                     if (f.name.contains("3 pro", true)) Text("Made for the Watch 3 Pro — may not fit perfectly.", fontSize = 12.sp)
                 }
