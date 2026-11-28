@@ -1,0 +1,534 @@
+package com.midotheeng.pace
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.text.format.DateUtils
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val Bg = Color(0xFF000000)
+private val Card = Color(0xFF141414)
+private val Line = Color(0xFF2A2A2A)
+private val Fg = Color(0xFFF2F2F2)
+private val Dim = Color(0xFF8C8C8C)
+private val Red = Color(0xFFD71921)
+private val Green = Color(0xFF3DDC84)
+private val StravaOrange = Color(0xFFFC4C02)
+private val Mono = FontFamily.Monospace
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Red, background = Bg, surface = Card, onSurface = Fg, onBackground = Fg)) {
+                Surface(Modifier.fillMaxSize(), color = Bg) { App() }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val p = Prefs(this)
+        if (p.address != null) {
+            WatchService.start(this, if (System.currentTimeMillis() - p.lastSync > 5 * 60_000) WatchService.ACTION_SYNC else null)
+        }
+        Live.bump()
+    }
+}
+
+@Composable
+private fun App() {
+    val ctx = LocalContext.current
+    val tick by Live.tick.collectAsState()
+    var tab by remember { mutableIntStateOf(0) }
+    var scanning by remember { mutableStateOf(false) }
+    val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { Live.bump() }
+    LaunchedEffect(Unit) { perms.launch(neededPermissions(ctx).toTypedArray()) }
+
+    Scaffold(
+        containerColor = Bg,
+        bottomBar = {
+            NavigationBar(containerColor = Card) {
+                listOf("Today", "Workouts", "Settings").forEachIndexed { i, label ->
+                    NavigationBarItem(
+                        selected = tab == i, onClick = { tab = i },
+                        icon = { Box(Modifier.size(8.dp).clip(CircleShape).background(if (tab == i) Red else Dim)) },
+                        label = { Text(label.uppercase(), fontFamily = Mono, fontSize = 11.sp) },
+                        colors = NavigationBarItemDefaults.colors(indicatorColor = Card, selectedTextColor = Fg, unselectedTextColor = Dim),
+                    )
+                }
+            }
+        },
+    ) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            when (tab) {
+                0 -> key(tick) { TodayTab { scanning = true } }
+                1 -> key(tick) { WorkoutsTab() }
+                else -> SettingsTab(tick)
+            }
+        }
+    }
+    if (scanning) ScanDialog { scanning = false }
+}
+
+// ---------------- Today ----------------
+
+@Composable
+private fun TodayTab(onScan: () -> Unit) {
+    val ctx = LocalContext.current
+    val prefs = remember { Prefs(ctx) }
+    val db = remember { Db.get(ctx) }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Header("PACE")
+
+        Live.message?.let { Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Red.copy(alpha = .15f)).padding(14.dp)) { Text(it, color = Fg) } }
+
+        SetupChecklist()
+
+        if (prefs.address == null) {
+            Panel {
+                Text("No watch paired yet", color = Fg, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Spacer(Modifier.height(6.dp))
+                Text("1. In Nothing X: My devices → Device settings → Unbind device.\n2. Turn off or uninstall Nothing X so it doesn't grab the watch.\n3. Keep the watch close and tap Find watch.", color = Dim, fontSize = 14.sp)
+                Spacer(Modifier.height(12.dp))
+                PillButton("FIND WATCH", Red) { onScan() }
+            }
+        } else {
+            WatchCard(prefs)
+            val today = db.today()
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Stat("STEPS", "%,d".format(today[0]), Modifier.weight(1f))
+                Stat("KM", "%.2f".format(today[1] / 1000.0), Modifier.weight(1f))
+                Stat("KCAL", "${today[2]}", Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Stat("HEART", db.latest("hr")?.second?.toString() ?: "—", Modifier.weight(1f), db.latest("hr")?.first)
+                Stat("SPO2 %", db.latest("spo2")?.second?.toString() ?: "—", Modifier.weight(1f), db.latest("spo2")?.first)
+                Stat("STRESS", db.latest("stress")?.second?.toString() ?: "—", Modifier.weight(1f), db.latest("stress")?.first)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchCard(prefs: Prefs) {
+    val ctx = LocalContext.current
+    val (label, color) = when (Live.state) {
+        LinkState.READY -> (if (Live.syncing) "SYNCING" else "CONNECTED") to Green
+        LinkState.AUTHENTICATING -> "PAIRING" to Color(0xFFFFC107)
+        LinkState.CONNECTING -> "SEARCHING" to Color(0xFFFFC107)
+        LinkState.OFF -> "DISCONNECTED" to Red
+    }
+    Panel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(prefs.watchName ?: "CMF Watch Pro 2", color = Fg, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+                    Spacer(Modifier.width(6.dp))
+                    Text(label, color = color, fontFamily = Mono, fontSize = 12.sp)
+                }
+            }
+            if (prefs.battery >= 0) Text("${prefs.battery}%" + if (prefs.charging) " ⚡" else "", color = Fg, fontFamily = Mono, fontSize = 28.sp)
+        }
+        Spacer(Modifier.height(8.dp))
+        val last = if (prefs.lastSync == 0L) "never" else DateUtils.getRelativeTimeSpanString(prefs.lastSync).toString()
+        Text("Last sync: $last" + (prefs.firmware?.let { " · fw $it" } ?: ""), color = Dim, fontSize = 13.sp)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PillButton("SYNC NOW", Red, Modifier.weight(1f)) { WatchService.start(ctx, WatchService.ACTION_SYNC) }
+            PillButton("FIND WATCH", Line, Modifier.weight(1f)) { WatchService.start(ctx, WatchService.ACTION_FIND) }
+        }
+    }
+}
+
+@Composable
+private fun SetupChecklist() {
+    val ctx = LocalContext.current
+    val items = buildList {
+        if (neededPermissions(ctx).any { ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED && it != Manifest.permission.ACCESS_FINE_LOCATION && it != Manifest.permission.ACCESS_COARSE_LOCATION })
+            add("Allow Bluetooth & notifications" to { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))) })
+        if (!NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName))
+            add("Give Pace notification access (needed to send notifications to the watch)" to {
+                ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            })
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (!pm.isIgnoringBatteryOptimizations(ctx.packageName))
+            add("Let Pace run in the background (stops Nothing OS from killing the connection)" to {
+                @SuppressLint("BatteryLife")
+                val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}"))
+                ctx.startActivity(i)
+            })
+    }
+    if (items.isEmpty()) return
+    Panel {
+        Text("FINISH SETUP", color = Red, fontFamily = Mono, fontSize = 12.sp)
+        items.forEach { (text, action) ->
+            Row(Modifier.fillMaxWidth().clickable { action() }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(Red))
+                Spacer(Modifier.width(10.dp))
+                Text(text, color = Fg, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Text("›", color = Dim, fontSize = 20.sp)
+            }
+        }
+    }
+}
+
+@SuppressLint("MissingPermission")
+@Composable
+private fun ScanDialog(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val found = remember { mutableStateMapOf<String, String>() }
+    DisposableEffect(Unit) {
+        val scanner = (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter?.bluetoothLeScanner
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val name = result.scanRecord?.deviceName ?: try { result.device.name } catch (_: Exception) { null } ?: return
+                val uuids = result.scanRecord?.serviceUuids?.map { it.uuid } ?: emptyList()
+                if (Uuids.SERVICE_CMD in uuids || name.contains("CMF", true) || name.contains("Watch Pro", true)) found[result.device.address] = name
+            }
+        }
+        try {
+            scanner?.startScan(null, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), cb)
+        } catch (e: Exception) {
+            Toast.makeText(ctx, "Can't scan: allow Bluetooth permission and turn Bluetooth on", Toast.LENGTH_LONG).show()
+        }
+        onDispose { try { scanner?.stopScan(cb) } catch (_: Exception) {} }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss, containerColor = Card,
+        title = { Text("Looking for your watch…", color = Fg) },
+        text = {
+            Column {
+                if (found.isEmpty()) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth(), color = Red, trackColor = Line)
+                    Spacer(Modifier.height(10.dp))
+                    Text("Wake the watch screen and keep it next to the phone.", color = Dim)
+                }
+                found.forEach { (addr, name) ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+                        val p = Prefs(ctx)
+                        p.address = addr; p.watchName = name; p.authKey = null; p.battery = -1; p.firmware = null
+                        Live.message = null
+                        WatchService.start(ctx, WatchService.ACTION_REPAIR)
+                        onDismiss()
+                    }.padding(12.dp)) {
+                        Column { Text(name, color = Fg, fontWeight = FontWeight.Bold); Text(addr, color = Dim, fontFamily = Mono, fontSize = 12.sp) }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Dim) } },
+    )
+}
+
+// ---------------- Workouts ----------------
+
+@Composable
+private fun WorkoutsTab() {
+    val ctx = LocalContext.current
+    val prefs = remember { Prefs(ctx) }
+    val list = remember { Db.get(ctx).workouts() }
+    val fmt = remember { SimpleDateFormat("EEE d MMM · HH:mm", Locale.getDefault()) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item { Header("WORKOUTS") }
+        if (!prefs.stravaConnected) item {
+            Panel { Text("Connect Strava in Settings to upload workouts automatically.", color = Dim) }
+        }
+        if (list.isEmpty()) item {
+            Panel { Text("No workouts yet. Record one on the watch, then tap Sync now.", color = Dim) }
+        }
+        items(list, key = { it.start }) { w ->
+            val hr = remember(w.start) { Db.get(ctx).metrics("hr", w.start, w.end).map { it.second }.filter { it > 0 } }
+            val km = remember(w.start) { if (w.gps) Tcx.distanceKm(ctx, w) else 0.0 }
+            Panel {
+                Text(w.name, color = Fg, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text(fmt.format(Date(w.start)), color = Dim, fontSize = 13.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                    Mini("TIME", DateUtils.formatElapsedTime(w.duration.toLong()))
+                    if (km > 0) Mini("KM", "%.2f".format(km))
+                    if (hr.isNotEmpty()) Mini("AVG HR", hr.average().toInt().toString())
+                    if (hr.isNotEmpty()) Mini("MAX HR", hr.max().toString())
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    when (w.status) {
+                        "uploaded" -> PillButton("OPEN IN STRAVA", StravaOrange) {
+                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.strava.com/activities/${w.stravaId}")))
+                        }
+                        "uploading", "queued" -> Text("Uploading to Strava…", color = StravaOrange, fontSize = 14.sp)
+                        else -> if (prefs.stravaConnected) PillButton(if (w.status == "failed") "RETRY UPLOAD" else "UPLOAD TO STRAVA", StravaOrange) {
+                            Uploader.upload(ctx, w.start) { Live.bump() }
+                        }
+                    }
+                    PillButton("SHARE FILE", Line) { share(ctx, w) }
+                }
+                if (w.status == "failed" && w.error != null) {
+                    Spacer(Modifier.height(6.dp)); Text(w.error, color = Red, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+private fun share(ctx: Context, w: Workout) {
+    val f = Tcx.write(ctx, w)
+    val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
+    val i = Intent(Intent.ACTION_SEND).setType("application/vnd.garmin.tcx+xml").putExtra(Intent.EXTRA_STREAM, uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    ctx.startActivity(Intent.createChooser(i, "Share workout"))
+}
+
+// ---------------- Settings ----------------
+
+@Composable
+private fun SettingsTab(tick: Long) {
+    val ctx = LocalContext.current
+    val prefs = remember { Prefs(ctx) }
+    var showApps by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Header("SETTINGS")
+        key(tick) { StravaPanel(prefs) }
+
+        Panel {
+            Section("NOTIFICATIONS")
+            Toggle("Send notifications to the watch", prefs.notifEnabled) { prefs.notifEnabled = it }
+            Toggle("Incoming calls", prefs.forwardCalls) { prefs.forwardCalls = it }
+            Toggle("Only when the phone screen is off", prefs.notifOnlyScreenOff) { prefs.notifOnlyScreenOff = it }
+            Toggle("All apps", prefs.notifAllApps) { prefs.notifAllApps = it }
+            if (!prefs.notifAllApps) {
+                Spacer(Modifier.height(6.dp))
+                PillButton("CHOOSE APPS (${prefs.notifApps.size})", Line) { showApps = true }
+            }
+        }
+
+        Panel {
+            Section("HEALTH MONITORING ON THE WATCH")
+            Toggle("All-day heart rate", prefs.hrAllDay) { prefs.hrAllDay = it; WatchService.start(ctx, WatchService.ACTION_HEALTH) }
+            Toggle("All-day SpO2", prefs.spo2AllDay) { prefs.spo2AllDay = it; WatchService.start(ctx, WatchService.ACTION_HEALTH) }
+            Toggle("Stress", prefs.stressAllDay) { prefs.stressAllDay = it; WatchService.start(ctx, WatchService.ACTION_HEALTH) }
+        }
+
+        Panel {
+            Section("MUSIC")
+            Toggle("Show & control music from the watch", prefs.musicControl) { prefs.musicControl = it }
+        }
+
+        Panel {
+            Section("WATCH")
+            Text(prefs.address?.let { "${prefs.watchName ?: "Watch"} · $it" } ?: "No watch paired", color = Dim, fontSize = 13.sp)
+            if (prefs.address != null) {
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton("RE-PAIR", Line) { prefs.authKey = null; WatchService.start(ctx, WatchService.ACTION_REPAIR) }
+                    PillButton("FORGET", Line) {
+                        ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_STOP))
+                        prefs.address = null; prefs.authKey = null; prefs.watchName = null; Live.bump()
+                    }
+                }
+            }
+        }
+
+        Text(
+            "Pace is free software (AGPL-3.0). The watch protocol comes from the Gadgetbridge project.",
+            color = Dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp),
+        )
+    }
+    if (showApps) AppPicker(prefs) { showApps = false; Live.bump() }
+}
+
+@Composable
+private fun StravaPanel(prefs: Prefs) {
+    val ctx = LocalContext.current
+    var id by remember { mutableStateOf(prefs.stravaClientId ?: "") }
+    var secret by remember { mutableStateOf(prefs.stravaSecret ?: "") }
+    Panel {
+        Section("STRAVA")
+        if (prefs.stravaConnected) {
+            Text("Connected" + (prefs.stravaAthlete?.let { " as $it" } ?: ""), color = StravaOrange, fontWeight = FontWeight.Bold)
+            Toggle("Upload new workouts automatically", prefs.autoUpload) { prefs.autoUpload = it }
+            Spacer(Modifier.height(6.dp))
+            PillButton("DISCONNECT", Line) { Strava(ctx).logout(); Live.bump() }
+        } else {
+            Text(
+                "One-time setup (2 minutes):\n" +
+                    "1. On strava.com open Settings → My API Application (strava.com/settings/api).\n" +
+                    "2. Create an app: any name, website http://localhost, Authorization Callback Domain: localhost\n" +
+                    "3. Copy the Client ID and Client Secret here, then tap Connect.",
+                color = Dim, fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Field("Client ID", id, KeyboardType.Number) { id = it; prefs.stravaClientId = it.trim() }
+            Field("Client Secret", secret, KeyboardType.Password, secretField = true) { secret = it; prefs.stravaSecret = it.trim() }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PillButton("CONNECT STRAVA", StravaOrange) {
+                    if (id.isBlank() || secret.isBlank()) {
+                        Toast.makeText(ctx, "Enter the Client ID and Secret first", Toast.LENGTH_SHORT).show()
+                    } else {
+                        prefs.stravaClientId = id.trim(); prefs.stravaSecret = secret.trim()
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Strava(ctx).authUrl()))
+                    }
+                }
+                PillButton("OPEN API PAGE", Line) { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.strava.com/settings/api"))) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppPicker(prefs: Prefs, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    var selected by remember { mutableStateOf(prefs.notifApps) }
+    var query by remember { mutableStateOf("") }
+    var apps by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        apps = withContext(Dispatchers.IO) {
+            val pm = ctx.packageManager
+            val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            pm.queryIntentActivities(i, 0).map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
+                .distinctBy { it.first }.filter { it.first != ctx.packageName }
+                .sortedWith(compareBy({ it.first !in prefs.notifApps }, { it.second.lowercase() }))
+        }
+    }
+    AlertDialog(
+        onDismissRequest = { prefs.notifApps = selected; onDismiss() }, containerColor = Card,
+        title = { Text("Apps that buzz the watch", color = Fg) },
+        text = {
+            Column {
+                OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search") }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    items(apps.filter { query.isBlank() || it.second.contains(query, true) }, key = { it.first }) { (pkg, label) ->
+                        Row(Modifier.fillMaxWidth().clickable {
+                            selected = if (pkg in selected) selected - pkg else selected + pkg
+                        }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(pkg in selected, null, colors = CheckboxDefaults.colors(checkedColor = Red))
+                            Spacer(Modifier.width(8.dp))
+                            Text(label, color = Fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { prefs.notifApps = selected; onDismiss() }) { Text("Done", color = Red) } },
+    )
+}
+
+// ---------------- pieces ----------------
+
+@Composable
+private fun Header(t: String) = Text(t, color = Fg, fontFamily = Mono, fontSize = 30.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
+
+@Composable
+private fun Section(t: String) { Text(t, color = Red, fontFamily = Mono, fontSize = 12.sp); Spacer(Modifier.height(6.dp)) }
+
+@Composable
+private fun Panel(content: @Composable ColumnScope.() -> Unit) =
+    Surface(color = Card, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, Line), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), content = content)
+    }
+
+@Composable
+private fun Stat(label: String, value: String, modifier: Modifier, ts: Long? = null) {
+    Surface(color = Card, shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, Line), modifier = modifier) {
+        Column(Modifier.padding(14.dp)) {
+            Text(label, color = Dim, fontFamily = Mono, fontSize = 11.sp)
+            Text(value, color = Fg, fontFamily = Mono, fontSize = 24.sp, maxLines = 1)
+            if (ts != null) Text(DateUtils.getRelativeTimeSpanString(ts, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString(), color = Dim, fontSize = 11.sp, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun Mini(label: String, value: String) = Column {
+    Text(label, color = Dim, fontFamily = Mono, fontSize = 10.sp)
+    Text(value, color = Fg, fontFamily = Mono, fontSize = 18.sp)
+}
+
+@Composable
+private fun PillButton(text: String, color: Color, modifier: Modifier = Modifier, onClick: () -> Unit) =
+    Button(onClick = onClick, modifier = modifier, shape = RoundedCornerShape(50), colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Color.White)) {
+        Text(text, fontFamily = Mono, fontSize = 12.sp, maxLines = 1)
+    }
+
+@Composable
+private fun Toggle(label: String, initial: Boolean, onChange: (Boolean) -> Unit) {
+    var v by remember { mutableStateOf(initial) }
+    Row(Modifier.fillMaxWidth().clickable { v = !v; onChange(v) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = Fg, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        Switch(v, { v = it; onChange(it) }, colors = SwitchDefaults.colors(checkedTrackColor = Red, checkedThumbColor = Color.White))
+    }
+}
+
+@Composable
+private fun Field(label: String, value: String, type: KeyboardType, secretField: Boolean = false, onChange: (String) -> Unit) =
+    OutlinedTextField(
+        value, onChange, label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        keyboardOptions = KeyboardOptions(keyboardType = type),
+        visualTransformation = if (secretField) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+    )
+
+private fun neededPermissions(ctx: Context): List<String> = buildList {
+    if (Build.VERSION.SDK_INT >= 31) { add(Manifest.permission.BLUETOOTH_SCAN); add(Manifest.permission.BLUETOOTH_CONNECT) }
+    else add(Manifest.permission.ACCESS_FINE_LOCATION)
+    if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+    // Optional: lets Pace give the watch a rough position so its GPS locks faster
+    add(Manifest.permission.ACCESS_COARSE_LOCATION)
+}
+
+@Suppress("unused")
+private fun listenerComponent(ctx: Context) = ComponentName(ctx, NotifListener::class.java)

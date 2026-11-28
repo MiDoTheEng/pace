@@ -1,0 +1,332 @@
+package com.midotheeng.pace
+
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.location.LocationManager
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.TimeZone
+
+/** Shared state for the UI. */
+object Live {
+    val tick = MutableStateFlow(0L)
+    @Volatile var state = LinkState.OFF
+    @Volatile var syncing = false
+    @Volatile var message: String? = null
+    fun bump() { tick.value = System.nanoTime() }
+}
+
+class WatchService : Service(), WatchEvents {
+    private lateinit var prefs: Prefs
+    private lateinit var watch: Watch
+    private lateinit var sync: Sync
+    private var music: Music? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val pending = ArrayDeque<Pair<Long, ByteArray>>()
+    private var ringtone: Ringtone? = null
+    private var applyHealthOnReady = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        prefs = Prefs(this)
+        createChannels()
+        goForeground()
+        watch = Watch(this, prefs, this)
+        sync = Sync(this, watch) { Live.syncing = sync.running; Live.bump(); updateStatus() }
+        ContextCompat.registerReceiver(this, timeReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        main.postDelayed(periodic, PERIOD)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        goForeground()
+        when (intent?.action) {
+            ACTION_SYNC -> if (watch.state == LinkState.READY) sync.start() else watch.connect()
+            ACTION_FIND -> if (watch.state == LinkState.READY) watch.send(Cmd.FIND_WATCH, ByteArray(0))
+            ACTION_REPAIR -> { watch.disconnect(); applyHealthOnReady = true; main.postDelayed({ watch.connect() }, 800) }
+            ACTION_HEALTH -> applyHealth()
+            ACTION_STOP_RING -> stopRing()
+            ACTION_STOP -> { watch.disconnect(); stopSelf(); return START_NOT_STICKY }
+            else -> watch.connect()
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        instance = null
+        main.removeCallbacksAndMessages(null)
+        try { unregisterReceiver(timeReceiver) } catch (_: Exception) {}
+        music?.stop()
+        stopRing()
+        watch.quit()
+        Live.state = LinkState.OFF; Live.bump()
+        super.onDestroy()
+    }
+
+    private val periodic = object : Runnable {
+        override fun run() {
+            if (watch.state == LinkState.READY && !sync.running && System.currentTimeMillis() - prefs.lastSync > 25 * 60_000) sync.start()
+            if (watch.state == LinkState.OFF && prefs.address != null) watch.connect()
+            main.postDelayed(this, PERIOD)
+        }
+    }
+
+    private val timeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { if (watch.state == LinkState.READY) sendTime() }
+    }
+
+    // --- WatchEvents (called on the BLE thread) ---
+
+    override fun onState(state: LinkState) {
+        Live.state = state
+        if (state != LinkState.READY) Live.syncing = false
+        Live.bump()
+        main.post { updateStatus() }
+    }
+
+    override fun onReady() {
+        Live.message = null
+        sendTime()
+        watch.send(Cmd.FIRMWARE_VERSION_GET, ByteArray(0))
+        sendLocation()
+        if (applyHealthOnReady) { applyHealthOnReady = false; applyHealth() }
+        flushPending()
+        main.post {
+            if (music == null && prefs.musicControl) music = Music(this) { sendMusic() }.also { it.start() }
+            sendMusic()
+        }
+        watch.handler.postDelayed({ if (watch.state == LinkState.READY) sync.start() }, 3000)
+    }
+
+    override fun onKey(keyHex: String) { applyHealthOnReady = true }
+
+    override fun onAuthFailed(reason: String) {
+        Live.message = reason; Live.bump()
+        main.post {
+            val n = NotificationCompat.Builder(this, CH_ALERT)
+                .setSmallIcon(R.drawable.ic_notif).setContentTitle("Pace couldn't connect").setContentText(reason)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(reason))
+                .setContentIntent(openApp()).setAutoCancel(true).build()
+            nm().notify(2, n)
+        }
+    }
+
+    override fun onCommand(cmd: Cmd, payload: ByteArray) {
+        if (sync.onCommand(cmd, payload)) return
+        when (cmd) {
+            Cmd.BATTERY -> if (payload.size >= 2) {
+                prefs.battery = payload[0].toInt() and 0xff
+                prefs.charging = payload[1].toInt() == 1
+                Live.bump(); main.post { updateStatus() }
+            }
+            Cmd.FIRMWARE_VERSION_RET -> { prefs.firmware = payload.joinToString(".") { (it.toInt() and 0xff).toString() }; Live.bump() }
+            Cmd.FIND_PHONE -> main.post { if (payload.isNotEmpty() && payload[0].toInt() == 1) ring() else stopRing() }
+            Cmd.MUSIC_BUTTON -> if (payload.size >= 2) main.post {
+                // little-endian: 0x0101 play, 0x0001 pause, 0x0102 next, 0x0002 previous, 0x0103 vol+, 0x0003 vol-
+                val code = (payload[0].toInt() and 0xff) or ((payload[1].toInt() and 0xff) shl 8)
+                music?.button(code)
+                main.postDelayed({ sendMusic() }, 400)
+            }
+            Cmd.MUSIC_INFO_ACK -> {}
+            else -> Log.d(TAG, "unhandled $cmd")
+        }
+    }
+
+    // --- outgoing ---
+
+    private fun sendTime() {
+        val now = System.currentTimeMillis()
+        val b = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
+        b.putInt((now / 1000).toInt())
+        b.putInt(TimeZone.getDefault().getOffset(now))
+        watch.send(Cmd.TIME, b.array())
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun sendLocation() {
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
+        val lm = getSystemService(LOCATION_SERVICE) as LocationManager
+        val loc = lm.getProviders(true).mapNotNull { try { lm.getLastKnownLocation(it) } catch (_: Exception) { null } }
+            .maxByOrNull { it.time } ?: return
+        val b = ByteBuffer.allocate(16).order(ByteOrder.BIG_ENDIAN)
+        b.putInt((loc.time / 1000).toInt())
+        b.putInt((loc.latitude * 1e7).toInt())
+        b.putInt((loc.longitude * 1e7).toInt())
+        watch.send(Cmd.GPS_COORDS, b.array())
+    }
+
+    private fun applyHealth() {
+        if (watch.state != LinkState.READY) { applyHealthOnReady = true; return }
+        fun on(v: Boolean): Byte = if (v) 1.toByte() else 0.toByte()
+        watch.send(Cmd.HEART_MONITORING_ENABLED_SET, byteArrayOf(1, on(prefs.hrAllDay)))
+        watch.send(Cmd.HEART_MONITORING_ENABLED_SET, byteArrayOf(2, on(prefs.spo2AllDay)))
+        watch.send(Cmd.HEART_MONITORING_ENABLED_SET, byteArrayOf(4, on(prefs.stressAllDay)))
+    }
+
+    fun sendMusic() {
+        if (watch.state != LinkState.READY || !prefs.musicControl) return
+        val m = music
+        val am = getSystemService(AUDIO_SERVICE) as AudioManager
+        val track = (m?.title ?: "").utf8Max(63)
+        val artist = (m?.artist ?: "").utf8Max(63)
+        val state: Byte = (when { m == null || m.title == null -> 0; m.playing -> 2; else -> 1 }).toByte()
+        val b = ByteBuffer.allocate(131)
+        b.put(state)
+        b.put(am.getStreamVolume(AudioManager.STREAM_MUSIC).toByte())
+        b.put(am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toByte())
+        b.put(track); b.put(ByteArray(64 - track.size))
+        b.put(artist); b.put(ByteArray(64 - artist.size))
+        watch.send(Cmd.MUSIC_INFO_SET, b.array())
+    }
+
+    /** Called by the notification listener. */
+    fun notifyWatch(icon: Int, title: String, body: String, whenMs: Long) {
+        val t = title.utf8Max(20)
+        val bd = body.utf8Max(128)
+        val b = ByteBuffer.allocate(7 + t.size + bd.size).order(ByteOrder.BIG_ENDIAN)
+        b.put(icon.toByte()); b.put(0.toByte())
+        b.putInt((whenMs / 1000).toInt())
+        b.put(t.size.toByte()); b.put(t); b.put(bd)
+        val payload = b.array()
+        watch.handler.post {
+            if (watch.state == LinkState.READY) watch.send(Cmd.APP_NOTIFICATION, payload)
+            else {
+                pending.addLast(System.currentTimeMillis() to payload)
+                while (pending.size > 15) pending.removeFirst()
+                if (watch.state == LinkState.OFF) watch.connect()
+            }
+        }
+    }
+
+    private fun flushPending() = watch.handler.post {
+        val cutoff = System.currentTimeMillis() - 10 * 60_000
+        while (pending.isNotEmpty()) {
+            val (ts, p) = pending.removeFirst()
+            if (ts >= cutoff) watch.send(Cmd.APP_NOTIFICATION, p)
+        }
+    }
+
+    // --- find my phone ---
+
+    private fun ring() {
+        stopRing()
+        val uri = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_RINGTONE)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+        ringtone = RingtoneManager.getRingtone(this, uri)?.apply {
+            audioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
+            if (Build.VERSION.SDK_INT >= 28) isLooping = true
+            play()
+        }
+        val vib = getSystemService(VIBRATOR_SERVICE) as Vibrator
+        vib.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 600, 400), 0))
+        val n = NotificationCompat.Builder(this, CH_ALERT)
+            .setSmallIcon(R.drawable.ic_notif).setContentTitle("Your watch is looking for this phone")
+            .setContentText("Tap to stop").setOngoing(true).setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(PendingIntent.getService(this, 3, Intent(this, WatchService::class.java).setAction(ACTION_STOP_RING), PendingIntent.FLAG_IMMUTABLE))
+            .build()
+        nm().notify(3, n)
+        main.postDelayed(stopRingRunnable, 30_000)
+    }
+
+    private val stopRingRunnable = Runnable { stopRing() }
+
+    private fun stopRing() {
+        main.removeCallbacks(stopRingRunnable)
+        ringtone?.stop(); ringtone = null
+        (getSystemService(VIBRATOR_SERVICE) as Vibrator).cancel()
+        nm().cancel(3)
+    }
+
+    // --- foreground notification ---
+
+    private fun nm() = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+
+    private fun createChannels() {
+        nm().createNotificationChannel(NotificationChannel(CH_STATUS, "Watch connection", NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) })
+        nm().createNotificationChannel(NotificationChannel(CH_ALERT, "Alerts", NotificationManager.IMPORTANCE_HIGH))
+    }
+
+    private fun openApp() = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+
+    private fun statusNotification(): Notification {
+        val text = when (Live.state) {
+            LinkState.READY -> buildString {
+                append("Connected")
+                if (prefs.battery >= 0) append(" · ${prefs.battery}%")
+                if (prefs.charging) append(" ⚡")
+                if (Live.syncing) append(" · syncing")
+            }
+            LinkState.AUTHENTICATING -> "Pairing…"
+            LinkState.CONNECTING -> "Looking for your watch…"
+            LinkState.OFF -> "Disconnected"
+        }
+        return NotificationCompat.Builder(this, CH_STATUS)
+            .setSmallIcon(R.drawable.ic_notif)
+            .setContentTitle(prefs.watchName ?: "CMF Watch Pro 2")
+            .setContentText(text)
+            .setOngoing(true).setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setContentIntent(openApp())
+            .build()
+    }
+
+    private fun goForeground() {
+        val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+        try {
+            ServiceCompat.startForeground(this, 1, statusNotification(), type)
+        } catch (e: Exception) {
+            Log.e(TAG, "startForeground failed", e)
+        }
+    }
+
+    private fun updateStatus() { try { nm().notify(1, statusNotification()) } catch (_: Exception) {} }
+
+    companion object {
+        const val TAG = "PaceService"
+        const val PERIOD = 10 * 60_000L
+        const val CH_STATUS = "status"
+        const val CH_ALERT = "alerts"
+        const val ACTION_SYNC = "sync"
+        const val ACTION_FIND = "find"
+        const val ACTION_REPAIR = "repair"
+        const val ACTION_HEALTH = "health"
+        const val ACTION_STOP_RING = "stop_ring"
+        const val ACTION_STOP = "stop"
+        @Volatile var instance: WatchService? = null
+
+        fun start(ctx: Context, action: String? = null) {
+            if (Prefs(ctx).address == null) return
+            val i = Intent(ctx, WatchService::class.java).setAction(action)
+            try { ContextCompat.startForegroundService(ctx, i) } catch (e: Exception) { Log.e(TAG, "start failed", e) }
+        }
+    }
+}

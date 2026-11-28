@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- round watch face -->
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="4"
+        android:pathData="M54,30a24,24 0,1 1,0 48a24,24 0,1 1,0 -48z" />
+    <!-- pulse line -->
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3.5" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M38,56h8l4,-9l6,17l4,-8h10" />
+    <!-- red dot -->
+    <path android:fillColor="#FFD71921"
+        android:pathData="M72,30a5,5 0,1 1,0 10a5,5 0,1 1,0 -10z" />
+</vector>
