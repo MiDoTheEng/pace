@@ -30,6 +30,7 @@ interface WatchEvents {
     fun onCommand(cmd: Cmd, payload: ByteArray)
     fun onAuthFailed(reason: String)
     fun onKey(keyHex: String)
+    fun onData(cmd: Cmd, payload: ByteArray) {}
 }
 
 @SuppressLint("MissingPermission")
@@ -40,6 +41,7 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
     private val adapter: BluetoothAdapter? = (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
     private var gatt: BluetoothGatt? = null
     private val codec = CmfCodec()
+    private val dataCodec = CmfCodec()
     private var wanted = false
     private var retries = 0
 
@@ -139,6 +141,13 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
         }
     }
 
+    /** Data channel (watch faces). */
+    fun sendData(cmd: Cmd, payload: ByteArray) {
+        handler.post { dataCodec.encode(cmd, payload).forEach { enqueue(Op.Write(Uuids.DATA_WRITE, it)) } }
+    }
+
+    private fun setKey(k: ByteArray?) { codec.sessionKey = k; dataCodec.sessionKey = k }
+
     fun quit() { disconnect(); handler.post { thread.quitSafely() } }
 
     private fun closeGatt() {
@@ -162,7 +171,7 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
         val keyHex = prefs.authKey
         if (!keyHex.isNullOrBlank()) {
             longKey = CmfCodec.unhex(keyHex)
-            codec.sessionKey = longKey
+            setKey(longKey)
             sendPhoneName()
         } else {
             Log.i(TAG, "no key yet, asking watch for secret")
@@ -195,14 +204,14 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
                 longKey = k1
                 prefs.authKey = CmfCodec.hex(k1)
                 events.onKey(CmfCodec.hex(k1))
-                codec.sessionKey = k1
+                setKey(k1)
                 sendPhoneName()
             }
             Cmd.AUTH_FAILED -> fail("The watch rejected the key. Re-pair from the app.")
             Cmd.AUTH_WATCH_MAC -> send(Cmd.AUTH_NONCE_REQUEST, byteArrayOf(A5))
             Cmd.AUTH_NONCE_REPLY -> {
                 val k = longKey ?: return
-                codec.sessionKey = CmfCodec.sha256(p, k).copyOfRange(0, 16)
+                setKey(CmfCodec.sha256(p, k).copyOfRange(0, 16))
                 send(Cmd.AUTHENTICATED_CONFIRM_REQUEST, byteArrayOf(A5))
             }
             Cmd.AUTHENTICATED_CONFIRM_REPLY -> {
@@ -248,7 +257,7 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
             handler.post {
                 if (g != gatt) return@post
-                if (status == BluetoothGatt.GATT_SUCCESS) codec.mtu = mtu
+                if (status == BluetoothGatt.GATT_SUCCESS) { codec.mtu = mtu; dataCodec.mtu = mtu }
                 Log.i(TAG, "mtu=$mtu")
                 g.discoverServices()
             }
@@ -293,6 +302,9 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
             when (uuid) {
                 Uuids.CMD_READ -> codec.decode(value)?.let { (cmd, p) ->
                     try { handle(cmd, p) } catch (e: Exception) { Log.e(TAG, "handler crashed for $cmd", e) }
+                }
+                Uuids.DATA_READ -> dataCodec.decode(value)?.let { (cmd, p) ->
+                    try { events.onData(cmd, p) } catch (e: Exception) { Log.e(TAG, "data handler crashed for $cmd", e) }
                 }
                 Uuids.SHELL_READ -> onShell(value)
                 else -> {}

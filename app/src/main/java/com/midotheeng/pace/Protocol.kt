@@ -64,7 +64,15 @@ enum class Cmd(val c1: Int, val c2: Int) {
     TIME(0xffff, 0x8004),
     WORKOUT_GPS(0xffff, 0xa05a),
     WORKOUT_SUMMARY(0x0057, 0x0001),
-    // only used as "never encrypt" markers
+    // watch face upload (data channel)
+    FACE_INIT_1_REQUEST(0xffff, 0x8052),
+    FACE_INIT_1_REPLY(0xffff, 0x0052),
+    FACE_INIT_2_REQUEST(0xffff, 0x9063),
+    FACE_INIT_2_REPLY(0xffff, 0xa063),
+    FACE_CHUNK_REQUEST(0xffff, 0xa064),
+    FACE_FINISH_ACK_1(0xffff, 0xa065),
+    FACE_FINISH_ACK_2(0xffff, 0x9065),
+    // sent unencrypted
     DATA_CHUNK_WRITE_AGPS(0xffff, 0x905f),
     DATA_CHUNK_WRITE_WATCHFACE(0xffff, 0x9064);
 

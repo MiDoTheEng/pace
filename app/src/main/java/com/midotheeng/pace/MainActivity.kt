@@ -25,6 +25,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -39,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -56,12 +58,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val Bg = Color(0xFF000000)
-private val Card = Color(0xFF141414)
-private val Line = Color(0xFF2A2A2A)
-private val Fg = Color(0xFFF2F2F2)
-private val Dim = Color(0xFF8C8C8C)
-private val Red = Color(0xFFD71921)
+// Colours follow the phone's own theme (Material You wallpaper colours, light/dark mode).
+private val Bg: Color @Composable get() = MaterialTheme.colorScheme.background
+private val Card: Color @Composable get() = MaterialTheme.colorScheme.surfaceContainer
+private val Line: Color @Composable get() = MaterialTheme.colorScheme.surfaceContainerHighest
+private val Fg: Color @Composable get() = MaterialTheme.colorScheme.onSurface
+private val Dim: Color @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
+private val Red: Color @Composable get() = MaterialTheme.colorScheme.primary
+private val Danger: Color @Composable get() = MaterialTheme.colorScheme.error
 private val Green = Color(0xFF3DDC84)
 private val StravaOrange = Color(0xFFFC4C02)
 private val Mono = FontFamily.Monospace
@@ -71,8 +75,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = Red, background = Bg, surface = Card, onSurface = Fg, onBackground = Fg)) {
-                Surface(Modifier.fillMaxSize(), color = Bg) { App() }
+            val dark = isSystemInDarkTheme()
+            val scheme = when {
+                Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(this)
+                Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(this)
+                dark -> darkColorScheme()
+                else -> lightColorScheme()
+            }
+            MaterialTheme(colorScheme = scheme) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { App() }
             }
         }
     }
@@ -133,7 +144,7 @@ private fun TodayTab(onScan: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Header("PACE")
 
-        Live.message?.let { Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Red.copy(alpha = .15f)).padding(14.dp)) { Text(it, color = Fg) } }
+        Live.message?.let { Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.errorContainer).padding(14.dp)) { Text(it, color = MaterialTheme.colorScheme.onErrorContainer) } }
 
         SetupChecklist()
 
@@ -169,7 +180,7 @@ private fun WatchCard(prefs: Prefs) {
         LinkState.READY -> (if (Live.syncing) "SYNCING" else "CONNECTED") to Green
         LinkState.AUTHENTICATING -> "PAIRING" to Color(0xFFFFC107)
         LinkState.CONNECTING -> "SEARCHING" to Color(0xFFFFC107)
-        LinkState.OFF -> "DISCONNECTED" to Red
+        LinkState.OFF -> "DISCONNECTED" to Danger
     }
     Panel {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -321,7 +332,7 @@ private fun WorkoutsTab() {
                     PillButton("SHARE FILE", Line) { share(ctx, w) }
                 }
                 if (w.status == "failed" && w.error != null) {
-                    Spacer(Modifier.height(6.dp)); Text(w.error, color = Red, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp)); Text(w.error, color = Danger, fontSize = 12.sp)
                 }
             }
         }
@@ -371,6 +382,8 @@ private fun SettingsTab(tick: Long) {
             Toggle("Show & control music from the watch", prefs.musicControl) { prefs.musicControl = it }
         }
 
+        FacesPanel()
+
         Panel {
             Section("WATCH")
             Text(prefs.address?.let { "${prefs.watchName ?: "Watch"} · $it" } ?: "No watch paired", color = Dim, fontSize = 13.sp)
@@ -392,6 +405,29 @@ private fun SettingsTab(tick: Long) {
         )
     }
     if (showApps) AppPicker(prefs) { showApps = false; Live.bump() }
+}
+
+@Composable
+private fun FacesPanel() {
+    val ctx = LocalContext.current
+    val tick by Live.tick.collectAsState()
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE).setData(uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        }
+    }
+    Panel {
+        Section("WATCH FACES")
+        Text(
+            "Install a CMF Watch Pro 2 watch face file (.bin). Nothing only offers faces inside Nothing X, " +
+                "so you need the file from somewhere else (for example shared by other CMF owners).",
+            color = Dim, fontSize = 13.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        PillButton("INSTALL FACE FILE", Red) { pick.launch(arrayOf("*/*")) }
+        key(tick) { Live.faceStatus?.let { Spacer(Modifier.height(8.dp)); Text(it, color = Fg, fontSize = 14.sp) } }
+    }
 }
 
 @Composable
@@ -516,7 +552,7 @@ private fun Mini(label: String, value: String) = Column {
 
 @Composable
 private fun PillButton(text: String, color: Color, modifier: Modifier = Modifier, onClick: () -> Unit) =
-    Button(onClick = onClick, modifier = modifier, shape = RoundedCornerShape(50), colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Color.White)) {
+    Button(onClick = onClick, modifier = modifier, shape = RoundedCornerShape(50), colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = if (color.luminance() > 0.5f) Color.Black else Color.White)) {
         Text(text, fontFamily = Mono, fontSize = 12.sp, maxLines = 1)
     }
 
@@ -525,7 +561,7 @@ private fun Toggle(label: String, initial: Boolean, onChange: (Boolean) -> Unit)
     var v by remember { mutableStateOf(initial) }
     Row(Modifier.fillMaxWidth().clickable { v = !v; onChange(v) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = Fg, fontSize = 15.sp, modifier = Modifier.weight(1f))
-        Switch(v, { v = it; onChange(it) }, colors = SwitchDefaults.colors(checkedTrackColor = Red, checkedThumbColor = Color.White))
+        Switch(v, { v = it; onChange(it) }, colors = SwitchDefaults.colors())
     }
 }
 

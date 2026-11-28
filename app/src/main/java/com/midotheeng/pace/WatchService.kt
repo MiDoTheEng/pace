@@ -38,6 +38,7 @@ object Live {
     @Volatile var state = LinkState.OFF
     @Volatile var syncing = false
     @Volatile var message: String? = null
+    @Volatile var faceStatus: String? = null
     fun bump() { tick.value = System.nanoTime() }
 }
 
@@ -45,6 +46,7 @@ class WatchService : Service(), WatchEvents {
     private lateinit var prefs: Prefs
     private lateinit var watch: Watch
     private lateinit var sync: Sync
+    private lateinit var faces: FaceUploader
     private var music: Music? = null
     private val main = Handler(Looper.getMainLooper())
     private val pending = ArrayDeque<Pair<Long, ByteArray>>()
@@ -60,6 +62,7 @@ class WatchService : Service(), WatchEvents {
         createChannels()
         goForeground()
         watch = Watch(this, prefs, this)
+        faces = FaceUploader(watch) { msg -> Live.faceStatus = msg; Live.bump() }
         sync = Sync(this, watch) { Live.syncing = sync.running; Live.bump(); updateStatus() }
         ContextCompat.registerReceiver(this, timeReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED)
@@ -75,6 +78,7 @@ class WatchService : Service(), WatchEvents {
             ACTION_REPAIR -> { watch.disconnect(); applyHealthOnReady = true; main.postDelayed({ watch.connect() }, 800) }
             ACTION_HEALTH -> applyHealth()
             ACTION_STOP_RING -> stopRing()
+            ACTION_FACE -> intent?.data?.let { installFace(it) }
             ACTION_STOP -> { watch.disconnect(); stopSelf(); return START_NOT_STICKY }
             else -> watch.connect()
         }
@@ -125,6 +129,21 @@ class WatchService : Service(), WatchEvents {
             sendMusic()
         }
         watch.handler.postDelayed({ if (watch.state == LinkState.READY) sync.start() }, 3000)
+    }
+
+    override fun onData(cmd: Cmd, payload: ByteArray) = faces.onData(cmd, payload)
+
+    private fun installFace(uri: android.net.Uri) {
+        val bytes = try { contentResolver.openInputStream(uri)?.use { it.readBytes() } } catch (e: Exception) { null }
+        val name = bytes?.let { FaceFile.name(it) }
+        Live.faceStatus = when {
+            bytes == null -> "Couldn't read that file."
+            name == null -> "That file isn't a CMF watch face (.bin)."
+            watch.state != LinkState.READY -> "Connect the watch first, then try again."
+            faces.busy -> "Already installing a face, please wait."
+            else -> { watch.handler.post { faces.start(bytes!!, name!!) }; "Starting…" }
+        }
+        Live.bump()
     }
 
     override fun onKey(keyHex: String) { applyHealthOnReady = true }
@@ -321,6 +340,7 @@ class WatchService : Service(), WatchEvents {
         const val ACTION_HEALTH = "health"
         const val ACTION_STOP_RING = "stop_ring"
         const val ACTION_STOP = "stop"
+        const val ACTION_FACE = "face"
         @Volatile var instance: WatchService? = null
 
         fun start(ctx: Context, action: String? = null) {

@@ -22,3 +22,8 @@ Download `Pace.apk` from the **latest** release and install it.
 ## License
 GNU AGPL v3 or later. The CMF watch protocol (pairing, encryption, data formats) is ported from
 [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge) (CMF Watch Pro support by José Rebelo), which is AGPL-3.0-or-later.
+
+## Notes
+- **Strava login:** Google sign-in is blocked by Google inside apps. Use your Gmail address with "Email me a code" instead.
+- **Watch faces:** Settings → Watch faces → Install face file installs a CMF Watch Pro 2 `.bin` face (experimental, same as Gadgetbridge).
+- The app follows your phone's colours (Material You) and light/dark mode.

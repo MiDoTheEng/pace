@@ -60,6 +60,19 @@ class StravaWebActivity : Activity() {
             userAgentString = DESKTOP_UA
         }
         web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                val host = request.url.host ?: return false
+                if (host.contains("accounts.google.com") || host.contains("appleid.apple.com")) {
+                    googleBlocked()
+                    return true
+                }
+                return false
+            }
+
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                if (Uri.parse(url).host?.contains("accounts.google.com") == true) { view.stopLoading(); googleBlocked(); view.goBack() }
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
                 CookieManager.getInstance().flush()
                 onUrl(url)
@@ -85,6 +98,22 @@ class StravaWebActivity : Activity() {
         banner.text = if (starts.isEmpty()) "Log in to Strava once. Pace remembers it for uploads."
         else "Sending ${starts.size} workout${if (starts.size > 1) "s" else ""}. Log in if asked, then Pace picks the files for you."
         web.loadUrl(if (starts.isEmpty()) "https://www.strava.com/login" else UPLOAD_URL)
+    }
+
+    private fun googleBlocked() {
+        banner.text = "Google doesn't allow its sign-in inside apps. Type your Gmail address in the email box instead and choose “Email me a code”."
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Use an email code instead")
+            .setMessage(
+                "Google blocks “Sign in with Google” inside apps, so it can't work here.\n\n" +
+                    "Your Strava account works with a one-time code too:\n" +
+                    "1. Type the Gmail address you use for Strava in the email box.\n" +
+                    "2. Choose “Email me a code” (or “Use a code”).\n" +
+                    "3. Paste the code from your inbox.\n\n" +
+                    "Pace keeps you logged in after that."
+            )
+            .setPositiveButton("OK", null)
+            .show()
     }
 
     private fun onUrl(url: String) {
