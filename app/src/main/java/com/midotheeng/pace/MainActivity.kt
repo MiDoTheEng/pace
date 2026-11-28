@@ -346,6 +346,12 @@ private fun WorkoutsTab() {
 }
 
 @Composable
+private fun FaceStatusLine() {
+    val s by Live.face.collectAsState()
+    s?.let { Spacer(Modifier.height(8.dp)); Text(it, color = Fg, fontSize = 13.sp) }
+}
+
+@Composable
 private fun WorkoutMap(w: Workout) {
     val ctx = LocalContext.current
     var bmp by remember(w.start) { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -491,7 +497,7 @@ private fun FaceGallery(prefs: Prefs, onStore: () -> Unit) {
                 }
             }
         }
-        Live.faceStatus?.let { Spacer(Modifier.height(8.dp)); Text(it, color = Fg, fontSize = 13.sp) }
+        FaceStatusLine()
         if (faces.isNotEmpty()) Text("Long-press a face to remove it.", color = Dim, fontSize = 11.sp)
     }
     confirmDelete?.let { f ->

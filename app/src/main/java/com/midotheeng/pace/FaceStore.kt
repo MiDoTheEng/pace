@@ -49,14 +49,19 @@ object Catalog {
     private const val MIRROR = "https://raw.githubusercontent.com/raunak51299/fmc-backup/main"
     private var mirror: List<StoreFace>? = null
 
-    /** One page of faces, most popular first. Falls back to the GitHub mirror if the site is down. */
-    fun page(page: Int, query: String, perPage: Int = 60): List<StoreFace> = try {
+    /**
+     * One page of faces, most popular first. Uses the GitHub mirror first (fast CDN),
+     * and the fmc.tools site if the mirror can't be reached.
+     */
+    fun page(page: Int, query: String, perPage: Int = 60): List<StoreFace> {
+        val all = mirror ?: try { loadMirror().also { mirror = it } } catch (e: Exception) { null }
+        if (all != null) return all.filter { query.isBlank() || it.name.contains(query.trim(), true) }.drop((page - 1) * perPage).take(perPage)
         val q = query.trim().replace("'", "")
         val filter = if (q.isEmpty()) "(published = true)" else "(published = true && name ~ '$q')"
         val url = "$API/api/collections/watchfaces/records?filter=${enc(filter)}&sort=-downloads&perPage=$perPage&page=$page&skipTotal=1"
         val text = get(url).toString(Charsets.UTF_8)
         val arr = if (text.trimStart().startsWith("[")) JSONArray(text) else JSONObject(text).getJSONArray("items")
-        (0 until arr.length()).map { i ->
+        return (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
             val id = o.getString("id")
             StoreFace(
@@ -65,9 +70,6 @@ object Catalog {
                 o.optString("preview").takeIf { it.isNotBlank() }?.let { "$API/api/files/watchfaces/$id/${enc(it)}" },
             )
         }
-    } catch (e: Exception) {
-        val all = mirror ?: loadMirror().also { mirror = it }
-        all.filter { query.isBlank() || it.name.contains(query.trim(), true) }.drop((page - 1) * perPage).take(perPage)
     }
 
     private fun loadMirror(): List<StoreFace> {
@@ -76,10 +78,12 @@ object Catalog {
             val o = faces.getJSONObject(k)
             StoreFace(
                 o.getString("id"), o.optString("name").trim().ifBlank { "Face" }, o.optInt("downloads"),
-                "$MIRROR/${o.getString("skinsPath")}", o.optString("previewsPath").takeIf { it.isNotBlank() }?.let { "$MIRROR/$it" },
+                "$MIRROR/${path(o.getString("skinsPath"))}", o.optString("previewsPath").takeIf { it.isNotBlank() }?.let { "$MIRROR/${path(it)}" },
             )
         }.sortedByDescending { it.downloads }.toList()
     }
+
+    private fun path(p: String) = p.split("/").joinToString("/") { enc(it) }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
@@ -141,7 +145,7 @@ fun FaceImage(url: String?, file: File?, size: Dp, sample: Int, fallback: String
 fun FaceStoreDialog(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val tick by Live.tick.collectAsState()
+    val status by Live.face.collectAsState()
     var query by remember { mutableStateOf("") }
     val faces = remember { mutableStateListOf<StoreFace>() }
     var page by remember { mutableIntStateOf(1) }
@@ -185,7 +189,7 @@ fun FaceStoreDialog(onDismiss: () -> Unit) {
                     fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search faces") }, modifier = Modifier.fillMaxWidth())
-                key(tick) { Live.faceStatus?.let { Text(it, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) } }
+                status?.let { Text(it, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 6.dp)) }
                 Spacer(Modifier.height(8.dp))
                 LazyVerticalGrid(GridCells.Fixed(3), state = grid, modifier = Modifier.weight(1f),
@@ -228,7 +232,7 @@ fun FaceStoreDialog(onDismiss: () -> Unit) {
                             } catch (_: Exception) { null }
                         }
                         installing = false
-                        if (saved == null) { Live.faceStatus = "Couldn't download “${f.name}”, or it isn't a Watch Pro 2 face."; Live.bump() }
+                        if (saved == null) Live.faceStatus = "Couldn't download “${f.name}”, or it isn't a Watch Pro 2 face."
                         else {
                             ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE)
                                 .setData(Uri.fromFile(saved)).putExtra(WatchService.EXTRA_LABEL, FaceLibrary.nameOf(saved)))

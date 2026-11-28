@@ -56,8 +56,9 @@ object FaceLibrary {
 }
 
 /**
- * One transfer at a time. The Pro 2 has 6 face slots; Pace always replaces the face it installed
- * last, so the slots never fill up.
+ * Installs faces the way the watch expects (verified on hardware by cmf-watch-utils):
+ * remove the face Pace put on last, then add the new one. If the watch is full (it only says so
+ * at the very end), remove one more face and try once again.
  */
 class FaceUploader(
     private val watch: Watch,
@@ -65,21 +66,35 @@ class FaceUploader(
     private val onDone: (String, Boolean) -> Unit = { _, _ -> },
     private val onProgress: (String?) -> Unit,
 ) {
+    private enum class Step { DELETE, APPEND }
+
     private var bytes: ByteArray? = null
-    private var name = ""
     private var label = ""
-    private var newId = 0L
+    private var step = Step.APPEND
     private var oldId = 0L
+    private var newId = 0L
+    private var madeRoom = false
+    /** Face ids the watch reported (Nothing X / stock faces). */
+    private var listed: List<Long> = emptyList()
 
     val busy get() = bytes != null
 
+    private fun paceIds(): MutableList<Long> =
+        prefs.sp.getString("pace_dial_ids", "")!!.split(",").mapNotNull { it.toLongOrNull() }.toMutableList()
+    private fun savePaceIds(l: List<Long>) = prefs.sp.edit().putString("pace_dial_ids", l.joinToString(",")).apply()
+
     fun start(data: ByteArray, label: String) {
         val n = FaceFile.name(data) ?: run { onProgress("That file isn't a Watch Pro 2 face."); return }
-        bytes = data; name = n; this.label = label
-        oldId = prefs.sp.getLong("pace_dial_id", 0L)
+        bytes = data; this.label = label; madeRoom = false
         newId = FaceFile.dialId(n + System.currentTimeMillis())
         watch.setFast(true)
-        onProgress("Installing “$label”…")
+        val last = paceIds().lastOrNull()
+        if (last != null) begin(Step.DELETE, last) else begin(Step.APPEND, 0)
+    }
+
+    private fun begin(s: Step, old: Long) {
+        step = s; oldId = old
+        onProgress(if (s == Step.DELETE) "Making room on the watch…" else "Sending “$label”…")
         watch.sendData(Cmd.FACE_INIT_1_REQUEST, byteArrayOf(A5))
         bump()
     }
@@ -94,32 +109,32 @@ class FaceUploader(
     private fun sendInit() {
         val b = bytes ?: return
         val buf = ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN)
-        buf.put(3.toByte()); buf.putInt(oldId.toInt()); buf.putInt(newId.toInt()); buf.putInt(b.size)
+        buf.put(3.toByte()); buf.putInt(oldId.toInt())
+        buf.putInt(if (step == Step.DELETE) 0 else newId.toInt())
+        buf.putInt(b.size)
         watch.sendData(Cmd.FACE_INIT_3_REQUEST, buf.array())
     }
 
     /** Handles face replies from either channel. Returns true if it was a face command. */
     fun onData(cmd: Cmd, p: ByteArray): Boolean {
-        val b = bytes
         when (cmd) {
+            Cmd.FACE_LIST -> {
+                if (p.size >= 4) {
+                    val bb = ByteBuffer.wrap(p, 4, p.size - 4).order(ByteOrder.LITTLE_ENDIAN)
+                    listed = buildList { while (bb.remaining() >= 4) { val v = bb.int.toLong() and 0xffffffffL; if (v != 0xffffffffL) add(v) } }
+                }
+                return true
+            }
             Cmd.FACE_INIT_1_REPLY, Cmd.FACE_INIT_3_REPLY, Cmd.FACE_INIT_2_REPLY, Cmd.FACE_CHUNK_REQUEST, Cmd.FACE_FINISH_ACK_1 -> {}
             else -> return false
         }
-        if (b == null) return true
+        val b = bytes ?: return true
         bump()
         val code = if (p.isNotEmpty()) p[0].toInt() and 0xff else -1
         when (cmd) {
             Cmd.FACE_INIT_1_REPLY -> if (code == 1) sendInit() else fail("The watch is busy. Try again in a moment.")
-            Cmd.FACE_INIT_3_REPLY, Cmd.FACE_INIT_2_REPLY -> when {
-                code == 1 -> onProgress("Installing “$label”… 0%")
-                code == 0x0A && oldId != 0L -> {
-                    // our old slot is gone (e.g. watch reset): add instead of replace
-                    oldId = 0L; prefs.sp.edit().remove("pace_dial_id").apply()
-                    watch.sendData(Cmd.FACE_INIT_1_REQUEST, byteArrayOf(A5))
-                }
-                code == 0x0A -> fail("The watch's 6 face slots are full. Remove a face on the watch and try again.")
-                else -> fail("The watch refused the face (code $code).")
-            }
+            Cmd.FACE_INIT_3_REPLY, Cmd.FACE_INIT_2_REPLY ->
+                if (code != 1) fail("The watch refused to start (code $code). Try again.")
             Cmd.FACE_CHUNK_REQUEST -> {
                 if (p.size < 9) return true
                 val buf = ByteBuffer.wrap(p).order(ByteOrder.BIG_ENDIAN)
@@ -127,28 +142,41 @@ class FaceUploader(
                 val length = buf.int
                 val pct = buf.get().toInt() and 0xff
                 if (length <= 0 || offset < 0 || offset + length > b.size) { fail("Bad chunk request from the watch."); return true }
-                onProgress("Installing “$label”… $pct%")
+                if (step == Step.APPEND) onProgress("Sending “$label”… $pct%")
                 watch.sendData(Cmd.DATA_CHUNK_WRITE_WATCHFACE, b.copyOfRange(offset, offset + length))
             }
             Cmd.FACE_FINISH_ACK_1 -> {
                 watch.sendData(Cmd.FACE_FINISH_ACK_2, byteArrayOf(A5))
-                val ok = code == 1
-                if (ok) prefs.sp.edit().putLong("pace_dial_id", newId).apply()
-                bytes = null
-                watch.handler.removeCallbacks(timeout)
-                watch.setFast(false)
-                onDone(label, ok)
-                onProgress(if (ok) "“$label” is on your watch ✓" else "The watch didn't accept “$label” (code $code).")
+                if (step == Step.DELETE) {
+                    // Either removed, or it wasn't there any more: forget it and add the new face.
+                    savePaceIds(paceIds().filter { it != oldId })
+                    listed = listed.filter { it != oldId }
+                    watch.handler.postDelayed({ if (bytes != null) begin(Step.APPEND, 0) }, 600)
+                } else if (code == 1) {
+                    savePaceIds(paceIds().filter { it != newId } + newId)
+                    finish(true, "“$label” is on your watch ✓")
+                } else if (!madeRoom) {
+                    // Watch is full. Remove an older Pace face, else a face from the watch's own list.
+                    madeRoom = true
+                    val victim = paceIds().firstOrNull() ?: listed.lastOrNull { it >= 10_000 } ?: listed.lastOrNull { it > 300 }
+                    if (victim != null) watch.handler.postDelayed({ if (bytes != null) begin(Step.DELETE, victim) }, 600)
+                    else finish(false, "The watch's face slots are full. On the watch, long-press the face, remove one, then try again.")
+                } else {
+                    finish(false, "The watch's face slots are full. On the watch, long-press the face, remove one, then try again.")
+                }
             }
             else -> Log.d("PaceFace", "face cmd $cmd")
         }
         return true
     }
 
-    private fun fail(msg: String) {
-        watch.setFast(false)
+    private fun finish(ok: Boolean, msg: String) {
         bytes = null
         watch.handler.removeCallbacks(timeout)
+        watch.setFast(false)
+        onDone(label, ok)
         onProgress(msg)
     }
+
+    private fun fail(msg: String) = finish(false, msg)
 }

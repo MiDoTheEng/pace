@@ -38,7 +38,11 @@ object Live {
     @Volatile var state = LinkState.OFF
     @Volatile var syncing = false
     @Volatile var message: String? = null
-    @Volatile var faceStatus: String? = null
+    /** Face install progress has its own stream so the screen doesn't redraw on every chunk. */
+    val face = MutableStateFlow<String?>(null)
+    var faceStatus: String?
+        get() = face.value
+        set(v) { face.value = v }
     fun bump() { tick.value = System.nanoTime() }
 }
 
@@ -62,9 +66,7 @@ class WatchService : Service(), WatchEvents {
         createChannels()
         goForeground()
         watch = Watch(this, prefs, this)
-        faces = FaceUploader(watch, prefs, onDone = { name, ok -> if (ok) { prefs.sp.edit().putString("current_face", FaceLibrary.safe(name)).apply(); Live.bump() } }) { msg ->
-            Live.faceStatus = msg; Live.bump()
-        }
+        faces = FaceUploader(watch, prefs, onDone = { name, ok -> if (ok) { prefs.sp.edit().putString("current_face", FaceLibrary.safe(name)).apply(); Live.bump() } }) { msg -> Live.faceStatus = msg }
         sync = Sync(this, watch) { Live.syncing = sync.running; Live.bump(); updateStatus() }
         ContextCompat.registerReceiver(this, timeReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED)
@@ -151,7 +153,6 @@ class WatchService : Service(), WatchEvents {
                 "Starting…"
             }
         }
-        Live.bump()
     }
 
     override fun onKey(keyHex: String) { applyHealthOnReady = true }

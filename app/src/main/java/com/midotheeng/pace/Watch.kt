@@ -71,7 +71,10 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
             is Op.Write -> {
                 val ch = find(g, op.uuid)
                 if (ch == null) { busy = false; next(); return }
-                val type = if (ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0)
+                // The data channel (watch faces) must be written without response; it is also much faster.
+                val noResp = op.uuid == Uuids.DATA_WRITE &&
+                    ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0
+                val type = if (!noResp && ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0)
                     BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT else BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
                 val ok = if (Build.VERSION.SDK_INT >= 33) {
                     g.writeCharacteristic(ch, op.data, type) == BluetoothGatt.GATT_SUCCESS

@@ -72,6 +72,7 @@ enum class Cmd(val c1: Int, val c2: Int) {
     FACE_INIT_3_REQUEST(0xffff, 0x9075), // Watch Pro 2 / 3 Pro: [3] + LE old id, new id, size
     FACE_INIT_3_REPLY(0xffff, 0xa075),
     FACE_CHUNK_REQUEST(0xffff, 0xa064),
+    FACE_LIST(0xffff, 0xa055), // installed faces, sent by the watch after login
     FACE_FINISH_ACK_1(0xffff, 0xa065),
     FACE_FINISH_ACK_2(0xffff, 0x9065),
     // sent unencrypted
