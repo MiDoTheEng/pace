@@ -92,13 +92,17 @@ class FaceUploader(
         begin(Step.DELETE, id)
     }
 
+    /**
+     * Adds a face next to the ones already on the watch. If this same face is already there,
+     * it's re-sent (removed and added again) so it becomes the active face, without using a new slot.
+     */
     fun start(data: ByteArray, label: String) {
         val n = FaceFile.name(data) ?: run { onProgress("That file isn't a Watch Pro 2 face."); return }
         bytes = data; this.label = label; madeRoom = false; deleteOnly = false
         newId = FaceFile.dialId(n + System.currentTimeMillis())
         watch.setFast(true)
-        val last = paceIds().lastOrNull()
-        if (last != null) begin(Step.DELETE, last) else begin(Step.APPEND, 0)
+        val same = paceIds().lastOrNull { prefs.sp.getString("dial_name_$it", null) == label }
+        if (same != null) begin(Step.DELETE, same) else begin(Step.APPEND, 0)
     }
 
     private fun begin(s: Step, old: Long) {
@@ -167,14 +171,9 @@ class FaceUploader(
                     savePaceIds(paceIds().filter { it != newId } + newId)
                     prefs.sp.edit().putString("dial_name_$newId", label).apply()
                     finish(true, "“$label” is on your watch ✓")
-                } else if (!madeRoom) {
-                    // Watch is full. Remove an older Pace face, else a face from the watch's own list.
-                    madeRoom = true
-                    val victim = paceIds().firstOrNull() ?: listed.lastOrNull { it >= 10_000 } ?: listed.lastOrNull { it > 300 }
-                    if (victim != null) watch.handler.postDelayed({ if (bytes != null) begin(Step.DELETE, victim) }, 600)
-                    else finish(false, "The watch's face slots are full. On the watch, long-press the face, remove one, then try again.")
                 } else {
-                    finish(false, "The watch's face slots are full. On the watch, long-press the face, remove one, then try again.")
+                    // The watch is full (it only says so at the end). Never delete anything on our own.
+                    finish(false, "Your watch is full (6 faces). Delete one under “On your watch”, then try again.")
                 }
             }
             else -> Log.d("PaceFace", "face cmd $cmd")
@@ -213,7 +212,7 @@ object WatchDials {
             val name = prefs.sp.getString("dial_name_$id", null)
             when {
                 name != null -> WatchDial(id, name, builtIn = false, fromPace = true)
-                id in 1..300 -> WatchDial(id, "Built-in face", builtIn = true, fromPace = false)
+                id in 1..300 -> WatchDial(id, "Built-in face ${id}", builtIn = true, fromPace = false)
                 else -> WatchDial(id, "Nothing X face ${++n}", builtIn = false, fromPace = id in pace)
             }
         }

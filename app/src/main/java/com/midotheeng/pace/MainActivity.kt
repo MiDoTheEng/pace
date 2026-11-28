@@ -362,16 +362,21 @@ private fun OnWatchList(prefs: Prefs) {
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(d.name, color = Fg, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (d.builtIn) "Can't be removed" else if (d.fromPace) "Added by Pace" else "Added by Nothing X", color = Dim, fontSize = 11.sp)
+                Text(if (d.builtIn) "Came with the watch" else if (d.fromPace) "Added by Pace" else "Added by Nothing X", color = Dim, fontSize = 11.sp)
             }
-            if (!d.builtIn) TextButton(onClick = { confirm = d }) { Text("Delete", color = Danger) }
+            TextButton(onClick = { confirm = d }) { Text("Delete", color = Danger) }
         }
     }
     confirm?.let { d ->
         AlertDialog(
             onDismissRequest = { confirm = null },
             title = { Text("Delete “${d.name}” from the watch?") },
-            text = { Text("It's removed from the watch. If it came from the Face Store you can put it back any time.") },
+            text = {
+                Text(
+                    if (d.builtIn) "This face came with the watch. Nobody has tested removing built-in faces yet: the watch may refuse, and if it does remove it, only a watch reset may bring it back."
+                    else "It's removed from the watch. If it came from the Face Store you can put it back any time."
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE_DELETE)
