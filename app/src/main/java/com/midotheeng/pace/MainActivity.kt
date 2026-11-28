@@ -25,6 +25,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -169,6 +170,7 @@ private fun TodayTab(onScan: () -> Unit) {
                 Stat("SPO2 %", db.latest("spo2")?.second?.toString() ?: "—", Modifier.weight(1f), db.latest("spo2")?.first)
                 Stat("STRESS", db.latest("stress")?.second?.toString() ?: "—", Modifier.weight(1f), db.latest("stress")?.first)
             }
+            FaceGallery(prefs)
         }
     }
 }
@@ -382,8 +384,6 @@ private fun SettingsTab(tick: Long) {
             Toggle("Show & control music from the watch", prefs.musicControl) { prefs.musicControl = it }
         }
 
-        FacesPanel()
-
         Panel {
             Section("WATCH")
             Text(prefs.address?.let { "${prefs.watchName ?: "Watch"} · $it" } ?: "No watch paired", color = Dim, fontSize = 13.sp)
@@ -408,9 +408,11 @@ private fun SettingsTab(tick: Long) {
 }
 
 @Composable
-private fun FacesPanel() {
+private fun FaceGallery(prefs: Prefs) {
     val ctx = LocalContext.current
-    val tick by Live.tick.collectAsState()
+    var faces by remember { mutableStateOf(FaceLibrary.list(ctx)) }
+    var confirmDelete by remember { mutableStateOf<java.io.File?>(null) }
+    val current = prefs.sp.getString("current_face", null)
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE).setData(uri)
@@ -419,16 +421,66 @@ private fun FacesPanel() {
     }
     Panel {
         Section("WATCH FACES")
-        Text(
-            "Install a CMF Watch Pro 2 watch face file (.bin). Nothing only offers faces inside Nothing X, " +
-                "so you need the file from somewhere else (for example shared by other CMF owners).",
-            color = Dim, fontSize = 13.sp,
+        if (faces.isEmpty()) {
+            Text("Add a CMF Watch Pro 2 face file (.bin). It's kept here so you can switch faces with one tap.", color = Dim, fontSize = 13.sp)
+            Spacer(Modifier.height(10.dp))
+        }
+        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(faces, key = { it.name }) { f ->
+                val name = FaceLibrary.nameOf(f)
+                val active = name == current
+                Column(
+                    Modifier.width(104.dp).clip(RoundedCornerShape(18.dp))
+                        .background(if (active) Red.copy(alpha = .18f) else Line)
+                        .androidx_combinedClick(
+                            onClick = {
+                                ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE).setData(Uri.fromFile(f)))
+                            },
+                            onLongClick = { confirmDelete = f },
+                        )
+                        .padding(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(Modifier.size(64.dp).clip(CircleShape).background(Bg), contentAlignment = Alignment.Center) {
+                        Text(name.take(2).uppercase(), color = if (active) Red else Fg, fontFamily = Mono, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(name, color = Fg, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(if (active) "ON WATCH" else "TAP TO USE", color = if (active) Red else Dim, fontFamily = Mono, fontSize = 9.sp)
+                }
+            }
+            item {
+                Column(
+                    Modifier.width(104.dp).clip(RoundedCornerShape(18.dp)).background(Line)
+                        .clickable { pick.launch(arrayOf("*/*")) }.padding(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(Modifier.size(64.dp).clip(CircleShape).background(Bg), contentAlignment = Alignment.Center) {
+                        Text("+", color = Red, fontSize = 30.sp)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text("Add face", color = Fg, fontSize = 12.sp)
+                    Text(".BIN FILE", color = Dim, fontFamily = Mono, fontSize = 9.sp)
+                }
+            }
+        }
+        Live.faceStatus?.let { Spacer(Modifier.height(8.dp)); Text(it, color = Fg, fontSize = 13.sp) }
+        if (faces.isNotEmpty()) Text("Long-press a face to remove it.", color = Dim, fontSize = 11.sp)
+    }
+    confirmDelete?.let { f ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Remove “${FaceLibrary.nameOf(f)}” from Pace?") },
+            text = { Text("This only removes it from the gallery. It stays on the watch until you pick another face.") },
+            confirmButton = { TextButton(onClick = { f.delete(); faces = FaceLibrary.list(ctx); confirmDelete = null }) { Text("Remove", color = Danger) } },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } },
         )
-        Spacer(Modifier.height(10.dp))
-        PillButton("INSTALL FACE FILE", Red) { pick.launch(arrayOf("*/*")) }
-        key(tick) { Live.faceStatus?.let { Spacer(Modifier.height(8.dp)); Text(it, color = Fg, fontSize = 14.sp) } }
     }
 }
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun Modifier.androidx_combinedClick(onClick: () -> Unit, onLongClick: () -> Unit) =
+    this.combinedClickable(onClick = onClick, onLongClick = onLongClick)
 
 @Composable
 private fun StravaPanel(prefs: Prefs) {

@@ -29,7 +29,23 @@ object FaceFile {
 }
 
 /** Drives one watch face transfer over the data channel. */
-class FaceUploader(private val watch: Watch, private val onProgress: (String?) -> Unit) {
+/** Faces you've added are kept in Pace so you can switch between them later. */
+object FaceLibrary {
+    fun dir(ctx: android.content.Context) = java.io.File(ctx.filesDir, "faces").apply { mkdirs() }
+    fun list(ctx: android.content.Context): List<java.io.File> =
+        dir(ctx).listFiles { f -> f.extension == "bin" }?.sortedBy { it.name.lowercase() } ?: emptyList()
+    fun nameOf(f: java.io.File) = f.nameWithoutExtension
+    fun save(ctx: android.content.Context, name: String, bytes: ByteArray): java.io.File {
+        val safe = name.replace(Regex("[^A-Za-z0-9 _.-]"), "_").take(60).ifBlank { "Face" }
+        return java.io.File(dir(ctx), "$safe.bin").apply { writeBytes(bytes) }
+    }
+}
+
+class FaceUploader(
+    private val watch: Watch,
+    private val onDone: (String, Boolean) -> Unit = { _, _ -> },
+    private val onProgress: (String?) -> Unit,
+) {
     private var bytes: ByteArray? = null
     private var name = ""
 
@@ -77,6 +93,7 @@ class FaceUploader(private val watch: Watch, private val onProgress: (String?) -
             Cmd.FACE_FINISH_ACK_1 -> {
                 watch.sendData(Cmd.FACE_FINISH_ACK_2, byteArrayOf(A5))
                 val ok = p.isNotEmpty() && p[0].toInt() == 1
+                onDone(name, ok)
                 bytes = null
                 watch.handler.removeCallbacks(timeout)
                 watch.setFast(false)

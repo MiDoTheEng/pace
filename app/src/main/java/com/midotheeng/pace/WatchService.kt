@@ -62,7 +62,9 @@ class WatchService : Service(), WatchEvents {
         createChannels()
         goForeground()
         watch = Watch(this, prefs, this)
-        faces = FaceUploader(watch) { msg -> Live.faceStatus = msg; Live.bump() }
+        faces = FaceUploader(watch, onDone = { name, ok -> if (ok) { prefs.sp.edit().putString("current_face", name).apply(); Live.bump() } }) { msg ->
+            Live.faceStatus = msg; Live.bump()
+        }
         sync = Sync(this, watch) { Live.syncing = sync.running; Live.bump(); updateStatus() }
         ContextCompat.registerReceiver(this, timeReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED)
@@ -141,7 +143,12 @@ class WatchService : Service(), WatchEvents {
             name == null -> "That file isn't a CMF watch face (.bin)."
             watch.state != LinkState.READY -> "Connect the watch first, then try again."
             faces.busy -> "Already installing a face, please wait."
-            else -> { watch.handler.post { faces.start(bytes!!, name!!) }; "Starting…" }
+            else -> {
+                // keep a copy so it shows up in the face gallery on the main page
+                try { if (uri.scheme != "file") FaceLibrary.save(this, name!!, bytes!!) } catch (_: Exception) {}
+                watch.handler.post { faces.start(bytes!!, name!!) }
+                "Starting…"
+            }
         }
         Live.bump()
     }
