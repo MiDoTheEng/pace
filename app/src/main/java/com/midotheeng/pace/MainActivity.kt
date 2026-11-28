@@ -362,7 +362,12 @@ private fun OnWatchList(prefs: Prefs) {
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(d.name, color = Fg, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (d.builtIn) "Came with the watch" else if (d.fromPace) "Added by Pace" else "Added by Nothing X", color = Dim, fontSize = 11.sp)
+                val aod = lib?.let { FaceLibrary.hasAod(it) }
+                Text(
+                    (if (d.builtIn) "Came with the watch" else if (d.fromPace) "Added by Pace" else "Added by Nothing X") +
+                        when (aod) { true -> " · AOD ✓"; false -> " · no AOD"; null -> "" },
+                    color = Dim, fontSize = 11.sp,
+                )
             }
             TextButton(onClick = { confirm = d }) { Text("Delete", color = Danger) }
         }
@@ -524,6 +529,7 @@ private fun FaceGallery(prefs: Prefs, onStore: () -> Unit) {
                     Spacer(Modifier.height(6.dp))
                     Text(name, color = Fg, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(if (active) "ON WATCH" else "TAP TO USE", color = if (active) Red else Dim, fontFamily = Mono, fontSize = 9.sp)
+                    if (FaceLibrary.hasAod(f)) Text("AOD ✓", color = Green, fontFamily = Mono, fontSize = 9.sp)
                 }
             }
             item {

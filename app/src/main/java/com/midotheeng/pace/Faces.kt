@@ -29,6 +29,21 @@ object FaceFile {
         return String(b, from, end - from, Charsets.UTF_8)
     }
 
+    /** True if the face has its own always-on (AOD) screen: a 0x22 node in the face's layout tree. */
+    fun hasAod(b: ByteArray): Boolean {
+        if (b.size < 0x27 || b[0x24].toInt() != 0x20) return false
+        val treeLen = (b[0x25].toInt() and 0xff) or ((b[0x26].toInt() and 0xff) shl 8)
+        var i = 0x27
+        val end = minOf(b.size, 0x27 + treeLen)
+        while (i + 3 <= end) {
+            val tag = b[i].toInt() and 0xff
+            val len = (b[i + 1].toInt() and 0xff) or ((b[i + 2].toInt() and 0xff) shl 8)
+            if (tag == 0x22) return true
+            i += 3 + len
+        }
+        return false
+    }
+
     /** Face id the watch uses (fnv1a over UTF-16LE, same as the fmc tools). */
     fun dialId(seed: String): Long {
         var h = 0x811C9DC5L
@@ -46,6 +61,14 @@ object FaceLibrary {
     fun list(ctx: Context): List<File> =
         dir(ctx).listFiles { f -> f.extension == "bin" }?.sortedByDescending { it.lastModified() } ?: emptyList()
     fun nameOf(f: File) = f.nameWithoutExtension
+    private val aodCache = HashMap<String, Boolean>()
+    fun hasAod(f: File): Boolean = synchronized(aodCache) {
+        aodCache.getOrPut(f.path + f.lastModified()) {
+            try {
+                f.inputStream().use { s -> val head = ByteArray(64 * 1024); val n = s.read(head); FaceFile.hasAod(head.copyOf(maxOf(n, 0))) }
+            } catch (_: Exception) { false }
+        }
+    }
     fun preview(f: File) = File(f.parentFile, f.nameWithoutExtension + ".png")
     fun safe(name: String) = name.trim().replace(Regex("[^A-Za-z0-9 _.-]"), "_").take(60).ifBlank { "Face" }
     fun save(ctx: Context, name: String, bytes: ByteArray, preview: ByteArray? = null): File {

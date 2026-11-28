@@ -209,6 +209,13 @@ fun FaceStoreDialog(onDismiss: () -> Unit) {
     }
 
     chosen?.let { f ->
+        // Fetch the face file right away so we can say whether it has an always-on screen.
+        var bin by remember(f.id) { mutableStateOf<ByteArray?>(null) }
+        var binFailed by remember(f.id) { mutableStateOf(false) }
+        LaunchedEffect(f.id) {
+            bin = withContext(Dispatchers.IO) { try { Catalog.get(f.binUrl) } catch (_: Exception) { null } }
+            binFailed = bin == null
+        }
         AlertDialog(
             onDismissRequest = { if (!installing) chosen = null },
             title = { Text(f.name) },
@@ -217,18 +224,30 @@ fun FaceStoreDialog(onDismiss: () -> Unit) {
                     FaceImage(f.previewUrl, null, 220.dp, 1, f.name)
                     Spacer(Modifier.height(8.dp))
                     Text("${f.downloads} downloads", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(4.dp))
+                    val b = bin
+                    Text(
+                        when {
+                            b != null && FaceFile.hasAod(b) -> "Always-on display: included ✓"
+                            b != null -> "Always-on display: not included"
+                            binFailed -> "Couldn't check always-on display"
+                            else -> "Checking always-on display…"
+                        },
+                        fontSize = 13.sp,
+                    )
                     if (f.name.contains("3 pro", true)) Text("Made for the Watch 3 Pro — may not fit perfectly.", fontSize = 12.sp)
                 }
             },
             confirmButton = {
                 Button(enabled = !installing, onClick = {
                     installing = true
+                    val fetched = bin
                     scope.launch {
                         val saved = withContext(Dispatchers.IO) {
                             try {
-                                val bin = Catalog.get(f.binUrl)
+                                val data = fetched ?: Catalog.get(f.binUrl)
                                 val prev = f.previewUrl?.let { try { Catalog.get(it) } catch (_: Exception) { null } }
-                                FaceFile.name(bin)?.let { FaceLibrary.save(ctx, f.name, bin, prev) }
+                                FaceFile.name(data)?.let { FaceLibrary.save(ctx, f.name, data, prev) }
                             } catch (_: Exception) { null }
                         }
                         installing = false
