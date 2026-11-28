@@ -81,7 +81,13 @@ class Sync(private val ctx: Context, private val watch: Watch, private val onCha
             val gps = r.get().toInt() == 1
             val status = if (prefs.stravaConnected && prefs.autoUpload && start >= prefs.uploadAfter) "queued" else "ready"
             val w = Workout(start, if (end > start) end else start + duration * 1000L, type, duration, gps, CmfCodec.hex(raw), status, null, null)
-            if (db.addWorkout(w)) newWorkouts.add(w)
+            if (db.addWorkout(w)) {
+                newWorkouts.add(w)
+                // No GPS (gym, treadmill…): remember where the phone was, for the workout's map pin.
+                if (!gps && w.end > System.currentTimeMillis() - 3 * 3600_000L) {
+                    Places.lastKnown(ctx)?.let { Places.save(ctx, w.start, it.latitude, it.longitude) }
+                }
+            }
         }
     }
 

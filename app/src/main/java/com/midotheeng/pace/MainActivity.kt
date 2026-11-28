@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -312,6 +313,7 @@ private fun WorkoutsTab() {
             val hr = remember(w.start) { Db.get(ctx).metrics("hr", w.start, w.end).map { it.second }.filter { it > 0 } }
             val km = remember(w.start) { if (w.gps) Tcx.distanceKm(ctx, w) else 0.0 }
             Panel {
+                WorkoutMap(w)
                 Text(w.name, color = Fg, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 Text(fmt.format(Date(w.start)), color = Dim, fontSize = 13.sp)
                 Spacer(Modifier.height(10.dp))
@@ -341,6 +343,30 @@ private fun WorkoutsTab() {
             }
         }
     }
+}
+
+@Composable
+private fun WorkoutMap(w: Workout) {
+    val ctx = LocalContext.current
+    var bmp by remember(w.start) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(w.start) {
+        bmp = withContext(Dispatchers.IO) {
+            try { WorkoutMaps.get(ctx, w)?.let { android.graphics.BitmapFactory.decodeFile(it.path) } } catch (_: Exception) { null }
+        }
+    }
+    val b = bmp ?: return
+    androidx.compose.foundation.Image(
+        b.asImageBitmap(), "Map of ${w.name}",
+        Modifier.fillMaxWidth().aspectRatio(2f).clip(RoundedCornerShape(14.dp)).clickable {
+            WorkoutMaps.where(ctx, w)?.let { (lat, lon) ->
+                try {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lon?q=$lat,$lon(${Uri.encode(w.name)})")))
+                } catch (_: Exception) {}
+            }
+        },
+        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+    )
+    Spacer(Modifier.height(10.dp))
 }
 
 private fun share(ctx: Context, w: Workout) {
