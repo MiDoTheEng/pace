@@ -327,7 +327,10 @@ class WatchService : Service(), WatchEvents {
         }
     }
 
-    private fun updateStatus() { try { nm().notify(1, statusNotification()) } catch (_: Exception) {} }
+    private fun updateStatus() {
+        try { nm().notify(1, statusNotification()) } catch (_: Exception) {}
+        try { BatteryWidget.update(this) } catch (_: Exception) {}
+    }
 
     companion object {
         const val TAG = "PaceService"
