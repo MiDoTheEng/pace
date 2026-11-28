@@ -38,11 +38,13 @@ class FaceUploader(private val watch: Watch, private val onProgress: (String?) -
     fun start(data: ByteArray, faceName: String) {
         bytes = data; name = faceName
         onProgress("Installing “$name”…")
+        watch.setFast(true)
         watch.sendData(Cmd.FACE_INIT_1_REQUEST, byteArrayOf(A5))
         watch.handler.postDelayed(timeout, 60_000)
     }
 
     private val timeout = Runnable {
+        watch.setFast(false)
         if (bytes != null) { bytes = null; onProgress("The watch stopped responding. Try again with the watch awake.") }
     }
 
@@ -77,6 +79,7 @@ class FaceUploader(private val watch: Watch, private val onProgress: (String?) -
                 val ok = p.isNotEmpty() && p[0].toInt() == 1
                 bytes = null
                 watch.handler.removeCallbacks(timeout)
+                watch.setFast(false)
                 onProgress(if (ok) "“$name” installed ✓  Long-press the watch face to pick it." else "The watch rejected “$name”.")
             }
             else -> Log.d("PaceFace", "data cmd $cmd")
@@ -84,6 +87,7 @@ class FaceUploader(private val watch: Watch, private val onProgress: (String?) -
     }
 
     private fun fail(msg: String) {
+        watch.setFast(false)
         bytes = null
         watch.handler.removeCallbacks(timeout)
         onProgress(msg)

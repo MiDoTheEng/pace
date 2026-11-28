@@ -22,6 +22,7 @@ class Sync(private val ctx: Context, private val watch: Watch, private val onCha
         running = true
         startedAt = System.currentTimeMillis()
         newWorkouts.clear()
+        watch.setFast(true)
         watch.send(Cmd.ACTIVITY_FETCH_1, byteArrayOf(A5))
         onChange()
         // safety: never stay "syncing" forever
@@ -87,6 +88,7 @@ class Sync(private val ctx: Context, private val watch: Watch, private val onCha
     private fun finish() {
         if (!running) return
         running = false
+        watch.setFast(false)
         prefs.lastSync = System.currentTimeMillis()
         val queued = newWorkouts.filter { it.status == "queued" }
         val fresh = newWorkouts.filter { it.status == "ready" && it.start > System.currentTimeMillis() - 3 * 86_400_000L }

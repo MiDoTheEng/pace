@@ -141,6 +141,17 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
         }
     }
 
+    /** Battery: slow, low-power link while idle; fast only while syncing or installing a face. */
+    fun setFast(fast: Boolean) {
+        handler.post {
+            try {
+                gatt?.requestConnectionPriority(
+                    if (fast) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER
+                )
+            } catch (_: Exception) {}
+        }
+    }
+
     /** Data channel (watch faces). */
     fun sendData(cmd: Cmd, payload: ByteArray) {
         handler.post { dataCodec.encode(cmd, payload).forEach { enqueue(Op.Write(Uuids.DATA_WRITE, it)) } }
