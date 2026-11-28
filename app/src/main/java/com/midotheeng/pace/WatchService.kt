@@ -40,6 +40,8 @@ object Live {
     @Volatile var message: String? = null
     /** Face install progress has its own stream so the screen doesn't redraw on every chunk. */
     val face = MutableStateFlow<String?>(null)
+    /** Name of a face that didn't fit on a full watch; the app asks which face to delete for it. */
+    val full = MutableStateFlow<String?>(null)
     var faceStatus: String?
         get() = face.value
         set(v) { face.value = v }
@@ -66,7 +68,7 @@ class WatchService : Service(), WatchEvents {
         createChannels()
         goForeground()
         watch = Watch(this, prefs, this)
-        faces = FaceUploader(watch, prefs, onDone = { name, ok -> if (ok) { prefs.sp.edit().putString("current_face", FaceLibrary.safe(name)).apply(); Live.bump() } }) { msg -> Live.faceStatus = msg }
+        faces = FaceUploader(watch, prefs, onFull = { Live.full.value = it }, onDone = { name, ok -> if (ok) { prefs.sp.edit().putString("current_face", FaceLibrary.safe(name)).apply(); Live.bump() } }) { msg -> Live.faceStatus = msg }
         sync = Sync(this, watch) { Live.syncing = sync.running; Live.bump(); updateStatus() }
         ContextCompat.registerReceiver(this, timeReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED)
@@ -83,6 +85,15 @@ class WatchService : Service(), WatchEvents {
             ACTION_HEALTH -> applyHealth()
             ACTION_STOP_RING -> stopRing()
             ACTION_FACE -> intent?.data?.let { installFace(it, intent.getStringExtra(EXTRA_LABEL)) }
+            ACTION_FACE_REPLACE -> {
+                val id = intent?.getLongExtra(EXTRA_ID, 0L) ?: 0L
+                Live.full.value = null
+                watch.handler.post {
+                    if (id == 0L) faces.cancelWaiting()
+                    else if (watch.state == LinkState.READY && !faces.busy) faces.replace(id)
+                    else Live.faceStatus = "Connect the watch first, then try again."
+                }
+            }
             ACTION_FACE_DELETE -> intent?.let { deleteFace(it.getLongExtra(EXTRA_ID, 0L), it.getStringExtra(EXTRA_LABEL) ?: "face") }
             ACTION_STOP -> { watch.disconnect(); stopSelf(); return START_NOT_STICKY }
             else -> watch.connect()
@@ -150,8 +161,8 @@ class WatchService : Service(), WatchEvents {
             else -> {
                 var data = bytes!!
                 // No always-on screen (or an empty one)? Build one from the face's own clock.
-                if (prefs.sp.getBoolean("auto_aod", true) && Aod.state(data) != AodState.CLOCK) {
-                    Aod.make(data)?.let { data = it }
+                if (prefs.sp.getBoolean("auto_aod", true)) {
+                    data = if (Aod.state(data) == AodState.CLOCK) Aod.calm(data) ?: data else Aod.make(data) ?: data
                 }
                 // keep the (possibly improved) copy so it shows up in the face gallery
                 try {
@@ -381,6 +392,7 @@ class WatchService : Service(), WatchEvents {
         const val EXTRA_LABEL = "label"
         const val EXTRA_ID = "id"
         const val ACTION_FACE_DELETE = "face_delete"
+        const val ACTION_FACE_REPLACE = "face_replace"
         @Volatile var instance: WatchService? = null
 
         fun start(ctx: Context, action: String? = null) {

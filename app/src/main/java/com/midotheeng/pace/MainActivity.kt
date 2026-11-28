@@ -135,6 +135,53 @@ private fun App() {
     }
     if (scanning) ScanDialog { scanning = false }
     if (faceStore) FaceStoreDialog { faceStore = false; Live.bump() }
+    FullWatchDialog()
+}
+
+/** The watch is full: ask which face to delete for the new one. */
+@Composable
+private fun FullWatchDialog() {
+    val ctx = LocalContext.current
+    val pending by Live.full.collectAsState()
+    val name = pending ?: return
+    val prefs = remember { Prefs(ctx) }
+    val dials = WatchDials.list(prefs)
+    var pick by remember(name) { mutableStateOf<WatchDial?>(null) }
+    fun send(id: Long) = ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE_REPLACE).putExtra(WatchService.EXTRA_ID, id))
+    AlertDialog(
+        onDismissRequest = { send(0L) },
+        title = { Text("Your watch is full") },
+        text = {
+            Column {
+                Text("Pick a face to delete so “$name” can go on.", fontSize = 14.sp)
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    items(dials, key = { it.id }) { d ->
+                        val lib = FaceLibrary.list(ctx).firstOrNull { FaceLibrary.nameOf(it) == FaceLibrary.safe(d.name) }
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .background(if (pick?.id == d.id) Red.copy(alpha = .18f) else Color.Transparent)
+                                .clickable { pick = d }.padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FaceImage(null, lib?.let { FaceLibrary.preview(it) }, 40.dp, 8, d.name)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(d.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(if (d.builtIn) "Came with the watch" else if (d.fromPace) "Added by Pace" else "Added by Nothing X", fontSize = 11.sp, color = Dim)
+                            }
+                            RadioButton(selected = pick?.id == d.id, onClick = { pick = d })
+                        }
+                    }
+                }
+                if (dials.isEmpty()) Text("The watch didn't list its faces. Reconnect the watch and try again.", color = Dim, fontSize = 13.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = pick != null, onClick = { pick?.let { send(it.id) } }) { Text("Delete & install", color = Danger) }
+        },
+        dismissButton = { TextButton(onClick = { send(0L) }) { Text("Cancel") } },
+    )
 }
 
 // ---------------- Today ----------------

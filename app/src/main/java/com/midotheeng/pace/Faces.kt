@@ -68,6 +68,7 @@ class FaceUploader(
     private val watch: Watch,
     private val prefs: Prefs,
     private val onDone: (String, Boolean) -> Unit = { _, _ -> },
+    private val onFull: (String) -> Unit = {},
     private val onProgress: (String?) -> Unit,
 ) {
     private enum class Step { DELETE, APPEND }
@@ -83,6 +84,22 @@ class FaceUploader(
     private var listed: List<Long> = emptyList()
 
     val busy get() = bytes != null
+
+    /** The face that didn't fit, kept until you pick which face to delete for it. */
+    private var waiting: Pair<ByteArray, String>? = null
+
+    /** Delete [victim] from the watch, then install the face that didn't fit. */
+    fun replace(victim: Long): Boolean {
+        val (data, l) = waiting ?: return false
+        waiting = null
+        bytes = data; label = l; madeRoom = true; deleteOnly = false
+        newId = FaceFile.dialId((FaceFile.name(data) ?: l) + System.currentTimeMillis())
+        watch.setFast(true)
+        begin(Step.DELETE, victim)
+        return true
+    }
+
+    fun cancelWaiting() { waiting = null }
 
     private fun paceIds(): MutableList<Long> =
         prefs.sp.getString("pace_dial_ids", "")!!.split(",").mapNotNull { it.toLongOrNull() }.toMutableList()
@@ -175,9 +192,13 @@ class FaceUploader(
                     savePaceIds(paceIds().filter { it != newId } + newId)
                     prefs.sp.edit().putString("dial_name_$newId", label).apply()
                     finish(true, "“$label” is on your watch ✓")
+                } else if (!madeRoom) {
+                    // The watch is full (it only says so at the end). Ask which face to delete; never pick on our own.
+                    waiting = b to label
+                    finish(false, "Your watch is full. Pick a face to delete for “$label”.")
+                    onFull(label)
                 } else {
-                    // The watch is full (it only says so at the end). Never delete anything on our own.
-                    finish(false, "Your watch is full (6 faces). Delete one under “On your watch”, then try again.")
+                    finish(false, "The watch is still full. Delete a face under “On your watch”, then try again.")
                 }
             }
             else -> Log.d("PaceFace", "face cmd $cmd")

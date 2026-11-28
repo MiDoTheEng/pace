@@ -62,9 +62,38 @@ object Aod {
         return if (0x60 in t || 0x70 in t) AodState.CLOCK else AodState.EMPTY
     }
 
+    /** Live data that changes every second (seconds hand/digits) or keeps the sensor busy (heart rate). */
+    private val BUSY_IDS = setOf(0x12, 0x72, 0x0F, 0x1A)
+
+    private fun ids(v: ByteArray, depth: Int = 0): Set<Int> {
+        val s = HashSet<Int>()
+        for (n in nodes(v) ?: return s) {
+            if (n.tag == 0x01 && n.v.size >= 18) s.add(n.v[13].toInt() and 0xff)
+            else if (n.tag !in LEAF && depth < 12 && n.v.size >= 3) s.addAll(ids(n.v, depth + 1))
+        }
+        return s
+    }
+
+    /** One literal unit, one long back-reference, 5 literal bytes at the end: a valid LZ4 block of [unit] repeated. */
+    private fun lz4Repeat(unit: ByteArray, total: Int): ByteArray {
+        val o = ByteArrayOutputStream()
+        val tail = 5
+        val ml = total - unit.size - tail - 4
+        o.write((unit.size shl 4) or minOf(ml, 15))
+        o.write(unit)
+        o.write(unit.size); o.write(0)
+        if (ml >= 15) { var x = ml - 15; while (x >= 255) { o.write(255); x -= 255 }; o.write(x) }
+        o.write(tail shl 4)
+        val rep = ByteArray(unit.size * 4) { unit[it % unit.size] }
+        val start = (total - tail) % unit.size
+        for (i in 0 until tail) o.write(rep[(start + i) % unit.size].toInt())
+        return o.toByteArray()
+    }
+
     /**
-     * Builds an always-on screen from the face's own clock (hands and digits), without the
-     * background, and returns the new file. Null if the face has no clock parts to reuse.
+     * Builds a calm always-on screen from the face's own clock: preview + black background + hands/digits,
+     * leaving out the background art, seconds and heart rate (those redraw constantly and flicker).
+     * Null if the face has nothing suitable to reuse.
      */
     fun make(b: ByteArray): ByteArray? {
         val top = top(b) ?: return null
@@ -72,10 +101,42 @@ object Aod {
         val main = top.firstOrNull { it.tag == 0x21 }?.let { nodes(it.v) } ?: return null
         val preview = main.firstOrNull { it.tag == 0x28 } ?: return null // the watch needs a preview on every screen
         val keep = main.filter { n ->
-            n.tag != 0x28 && (n.tag == 0x60 || n.tag == 0x70 || tags(n.v).let { (0x60 in it || 0x70 in it) && 0x30 !in it })
+            if (n.tag == 0x28) return@filter false
+            val t = tags(n.v) + n.tag
+            (0x60 in t || 0x70 in t) && (0x30 !in t || n.tag == 0x70) && (ids(n.v) intersect BUSY_IDS).isEmpty()
         }
         if (keep.isEmpty()) return null
-        val aod = N(0x22, enc(listOf(preview) + keep))
+
+        // Resources (absolute start -> cf, w, h).
+        val res = HashMap<Long, IntArray>()
+        var off = 0x27 + tl
+        val end = b.size - HDR
+        while (off + 8 <= end) {
+            val h = u32(b, off)
+            res[off.toLong()] = intArrayOf((h and 0x1F).toInt(), ((h shr 10) and 0x7FF).toInt(), ((h shr 21) and 0x7FF).toInt())
+            off += 8 + u32(b, off + 4).toInt()
+        }
+        if (off != end) return null
+
+        // Black background: copy the main screen's full-screen image node, pointed at a new black image.
+        var bgNode: N? = null; var cf = 0; var w = 0; var h = 0
+        for (n in main) {
+            if (n.tag != 0x30) continue
+            val s = nodes(n.v)?.firstOrNull() ?: continue
+            val v = s.v
+            val shapeOk = s.tag == 0x01 && ((v.size == 25 && v[18].toInt() == 0x01) || (v.size == 27 && v[18].toInt() == 0x61)) && u16(v, 19) == 1
+            val r = if (shapeOk) res[u32(v, 21)] else null
+            if (r != null && (r[0] == 4 || r[0] == 5) && r[1] >= 400 && r[2] >= 400) { bgNode = n; cf = r[0]; w = r[1]; h = r[2]; break }
+        }
+        val bg = bgNode ?: return null
+        val unit = if (cf == 4) byteArrayOf(0, 0) else byteArrayOf(0, 0, 0xFF.toByte())
+        val block = lz4Repeat(unit, w * h * unit.size)
+        val newRes = ByteArray(8 + block.size)
+        put32(newRes, 0, ((cf and 0x1F) or (w shl 10) or (h shl 21)).toLong())
+        put32(newRes, 4, block.size.toLong())
+        block.copyInto(newRes, 8)
+
+        val aod = N(0x22, enc(listOf(preview, bg) + keep))
         val out = ArrayList<N>()
         for (n in top) {
             if (n.tag == 0x22) continue
@@ -85,19 +146,55 @@ object Aod {
         val body = enc(out)
         if (body.size > 0xFFFF) return null
         val delta = body.size - tl
+        val newResAt = (end + delta).toLong() // appended after the existing images
 
-        // Resource start offsets (absolute), so we only move real image references.
+        val shifted = out.map { N(it.tag, shift(it.tag, it.v, delta, res.keys, 0)) }.map { n ->
+            if (n.tag != 0x22) return@map n
+            val kids = nodes(n.v)!!.toMutableList()
+            val img = kids[1]
+            val sub = nodes(img.v)!!.toMutableList()
+            val sv = sub[0].v.copyOf()
+            put32(sv, 21, newResAt)
+            if (sv[18].toInt() == 0x61) { sv[25] = ((block.size + 8) and 0xff).toByte(); sv[26] = ((block.size + 8) shr 8).toByte() }
+            sub[0] = N(sub[0].tag, sv)
+            kids[1] = N(img.tag, enc(sub))
+            N(0x22, enc(kids))
+        }
+        val tb = enc(shifted)
+        val tree = ByteArray(3 + tb.size)
+        tree[0] = 0x20; tree[1] = (tb.size and 0xff).toByte(); tree[2] = (tb.size shr 8).toByte()
+        tb.copyInto(tree, 3)
+        val resources = b.copyOfRange(0x27 + tl, end) + newRes
+        val hdr = b.copyOfRange(0, HDR)
+        put32(hdr, 0x18, (tree.size + resources.size + HDR).toLong())
+        put32(hdr, 0x1C, resources.size.toLong())
+        put32(hdr, 0x20, crcRaw(resources))
+        put32(hdr, 0x00, crcRaw(hdr.copyOfRange(4, HDR) + tree))
+        return hdr + tree + resources + hdr
+    }
+
+    /** Takes seconds and heart rate out of a face's own always-on screen (they make it flicker). */
+    fun calm(b: ByteArray): ByteArray? {
+        val top = top(b) ?: return null
+        val tl = u16(b, 0x25)
+        val aodNode = top.firstOrNull { it.tag == 0x22 } ?: return null
+        val kids = nodes(aodNode.v) ?: return null
+        val kept = kids.filter { it.tag == 0x28 || (ids(it.v) intersect BUSY_IDS).isEmpty() }
+        if (kept.size == kids.size) return null // nothing to change
+        if (kept.none { tags(it.v).let { t -> 0x60 in t || 0x70 in t } || it.tag == 0x60 || it.tag == 0x70 }) return null
+        val out = top.map { if (it.tag == 0x22) N(0x22, enc(kept)) else it }
+        val body = enc(out)
+        val delta = body.size - tl
         val res = HashSet<Long>()
         var off = 0x27 + tl
         val end = b.size - HDR
         while (off + 8 <= end) { res.add(off.toLong()); off += 8 + u32(b, off + 4).toInt() }
         if (off != end) return null
-
-        val shifted = enc(out.map { N(it.tag, shift(it.tag, it.v, delta, res, 0)) })
-        val tree = ByteArray(3 + shifted.size)
-        tree[0] = 0x20; tree[1] = (shifted.size and 0xff).toByte(); tree[2] = (shifted.size shr 8).toByte()
-        shifted.copyInto(tree, 3)
-        val resources = b.copyOfRange(0x27 + tl, b.size - HDR)
+        val tb = enc(out.map { N(it.tag, shift(it.tag, it.v, delta, res, 0)) })
+        val tree = ByteArray(3 + tb.size)
+        tree[0] = 0x20; tree[1] = (tb.size and 0xff).toByte(); tree[2] = (tb.size shr 8).toByte()
+        tb.copyInto(tree, 3)
+        val resources = b.copyOfRange(0x27 + tl, end)
         val hdr = b.copyOfRange(0, HDR)
         put32(hdr, 0x18, (tree.size + resources.size + HDR).toLong())
         put32(hdr, 0x00, crcRaw(hdr.copyOfRange(4, HDR) + tree))
