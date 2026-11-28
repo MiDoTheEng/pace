@@ -173,7 +173,7 @@ class WatchService : Service(), WatchEvents {
         Thread {
             // The watch still pulls a file during a delete; any valid face works as filler.
             val filler = FaceLibrary.list(this).minByOrNull { it.length() }?.readBytes()
-                ?: try { Catalog.page(1, "").firstNotNullOfOrNull { f -> Catalog.get(f.binUrl).takeIf { FaceFile.name(it) != null } } } catch (_: Exception) { null }
+                ?: try { Catalog.all(this).sortedBy { it.downloads }.take(5).firstNotNullOfOrNull { f -> Catalog.get(f.binUrl).takeIf { FaceFile.name(it) != null } } } catch (_: Exception) { null }
             if (filler == null) Live.faceStatus = "Couldn't prepare the delete (needs internet once)."
             else watch.handler.post { faces.delete(id, filler, label) }
         }.start()
