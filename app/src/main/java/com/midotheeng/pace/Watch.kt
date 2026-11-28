@@ -41,7 +41,7 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
     private val adapter: BluetoothAdapter? = (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
     private var gatt: BluetoothGatt? = null
     private val codec = CmfCodec()
-    private val dataCodec = CmfCodec()
+    private val dataCodec = CmfCodec().apply { mtu = 180 } // face transfers use 180-byte frames
     private var wanted = false
     private var retries = 0
 
@@ -268,7 +268,7 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
             handler.post {
                 if (g != gatt) return@post
-                if (status == BluetoothGatt.GATT_SUCCESS) { codec.mtu = mtu; dataCodec.mtu = mtu }
+                if (status == BluetoothGatt.GATT_SUCCESS) { codec.mtu = mtu; dataCodec.mtu = minOf(mtu, 180) }
                 Log.i(TAG, "mtu=$mtu")
                 g.discoverServices()
             }

@@ -62,7 +62,7 @@ class WatchService : Service(), WatchEvents {
         createChannels()
         goForeground()
         watch = Watch(this, prefs, this)
-        faces = FaceUploader(watch, onDone = { name, ok -> if (ok) { prefs.sp.edit().putString("current_face", name).apply(); Live.bump() } }) { msg ->
+        faces = FaceUploader(watch, prefs, onDone = { name, ok -> if (ok) { prefs.sp.edit().putString("current_face", FaceLibrary.safe(name)).apply(); Live.bump() } }) { msg ->
             Live.faceStatus = msg; Live.bump()
         }
         sync = Sync(this, watch) { Live.syncing = sync.running; Live.bump(); updateStatus() }
@@ -80,7 +80,7 @@ class WatchService : Service(), WatchEvents {
             ACTION_REPAIR -> { watch.disconnect(); applyHealthOnReady = true; main.postDelayed({ watch.connect() }, 800) }
             ACTION_HEALTH -> applyHealth()
             ACTION_STOP_RING -> stopRing()
-            ACTION_FACE -> intent?.data?.let { installFace(it) }
+            ACTION_FACE -> intent?.data?.let { installFace(it, intent.getStringExtra(EXTRA_LABEL)) }
             ACTION_STOP -> { watch.disconnect(); stopSelf(); return START_NOT_STICKY }
             else -> watch.connect()
         }
@@ -133,20 +133,21 @@ class WatchService : Service(), WatchEvents {
         watch.handler.postDelayed({ if (watch.state == LinkState.READY) sync.start() }, 3000)
     }
 
-    override fun onData(cmd: Cmd, payload: ByteArray) = faces.onData(cmd, payload)
+    override fun onData(cmd: Cmd, payload: ByteArray) { faces.onData(cmd, payload) }
 
-    private fun installFace(uri: android.net.Uri) {
+    private fun installFace(uri: android.net.Uri, label: String?) {
         val bytes = try { contentResolver.openInputStream(uri)?.use { it.readBytes() } } catch (e: Exception) { null }
         val name = bytes?.let { FaceFile.name(it) }
+        val shown = label ?: name ?: "face"
         Live.faceStatus = when {
             bytes == null -> "Couldn't read that file."
-            name == null -> "That file isn't a CMF watch face (.bin)."
+            name == null -> "That file isn't a CMF Watch Pro 2 face (.bin)."
             watch.state != LinkState.READY -> "Connect the watch first, then try again."
             faces.busy -> "Already installing a face, please wait."
             else -> {
                 // keep a copy so it shows up in the face gallery on the main page
-                try { if (uri.scheme != "file") FaceLibrary.save(this, name!!, bytes!!) } catch (_: Exception) {}
-                watch.handler.post { faces.start(bytes!!, name!!) }
+                try { if (uri.scheme != "file") FaceLibrary.save(this, shown, bytes!!) } catch (_: Exception) {}
+                watch.handler.post { faces.start(bytes!!, shown) }
                 "Starting…"
             }
         }
@@ -168,6 +169,7 @@ class WatchService : Service(), WatchEvents {
 
     override fun onCommand(cmd: Cmd, payload: ByteArray) {
         if (sync.onCommand(cmd, payload)) return
+        if (faces.onData(cmd, payload)) return
         when (cmd) {
             Cmd.BATTERY -> if (payload.size >= 2) {
                 prefs.battery = payload[0].toInt() and 0xff
@@ -351,6 +353,7 @@ class WatchService : Service(), WatchEvents {
         const val ACTION_STOP_RING = "stop_ring"
         const val ACTION_STOP = "stop"
         const val ACTION_FACE = "face"
+        const val EXTRA_LABEL = "label"
         @Volatile var instance: WatchService? = null
 
         fun start(ctx: Context, action: String? = null) {

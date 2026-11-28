@@ -25,5 +25,5 @@ GNU AGPL v3 or later. The CMF watch protocol (pairing, encryption, data formats)
 
 ## Notes
 - **Strava login:** Google sign-in is blocked by Google inside apps. Use your Gmail address with "Email me a code" instead.
-- **Watch faces:** Settings → Watch faces → Install face file installs a CMF Watch Pro 2 `.bin` face (experimental, same as Gadgetbridge).
+- **Watch faces:** main page → Watch faces → Get faces opens the Face Store: ~950 community faces from [fmc.tools](https://fmc.tools) (mirrored by [fmc-backup](https://github.com/raunak51299/fmc-backup)). Faces you install stay in your gallery so you can switch with one tap. Upload flow follows [cmf-watch-utils](https://github.com/cmf-tech-community/cmf-watch-utils) (AGPL-3.0, verified on hardware).
 - The app follows your phone's colours (Material You) and light/dark mode.

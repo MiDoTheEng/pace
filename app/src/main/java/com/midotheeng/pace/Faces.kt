@@ -1,106 +1,148 @@
 /*
- * Watch face upload. File format check and transfer flow ported from Gadgetbridge's
- * CmfFwHelper / CmfDataUploader (AGPL-3.0-or-later).
+ * Watch face install for the CMF Watch Pro 2.
+ * File checks and transfer flow follow cmf-watch-utils (verified on hardware, AGPL-3.0) and
+ * Gadgetbridge's CMF support (AGPL-3.0-or-later).
  */
 package com.midotheeng.pace
 
+import android.content.Context
 import android.util.Log
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.security.SecureRandom
 
 object FaceFile {
-    /** Returns the face name if [b] looks like a CMF watch face file, else null. */
+    /** Returns the face name if [b] is a CMF watch face file, else null. */
     fun name(b: ByteArray): String? {
         if (b.size < 64) return null
-        if (!(b[0].toInt() == 1 && b[1].toInt() == 0 && b[2].toInt() == 0 && b[3].toInt() == 2)) return null
-        val head = cstr(b, 8) ?: return null
-        val tail = cstr(b, b.size - 28) ?: return null
+        if (!(b[4].toInt() == 1 && b[5].toInt() == 0 && b[6].toInt() == 0 && (b[7].toInt() == 0 || b[7].toInt() == 2))) return null
+        val head = cstr(b, 8, 0x17) ?: return null
+        val tail = cstr(b, b.size - 28, b.size - 13) ?: return null
         return if (head == tail) head else null
     }
 
-    private fun cstr(b: ByteArray, from: Int): String? {
-        if (from < 0 || from >= b.size) return null
+    private fun cstr(b: ByteArray, from: Int, to: Int): String? {
+        if (from < 0 || to > b.size || from >= to) return null
         var end = from
-        while (end < b.size && b[end].toInt() != 0) end++
-        if (end == from || end == b.size) return null
+        while (end < to && b[end].toInt() != 0) end++
+        if (end == from) return null
         return String(b, from, end - from, Charsets.UTF_8)
     }
-}
 
-/** Drives one watch face transfer over the data channel. */
-/** Faces you've added are kept in Pace so you can switch between them later. */
-object FaceLibrary {
-    fun dir(ctx: android.content.Context) = java.io.File(ctx.filesDir, "faces").apply { mkdirs() }
-    fun list(ctx: android.content.Context): List<java.io.File> =
-        dir(ctx).listFiles { f -> f.extension == "bin" }?.sortedBy { it.name.lowercase() } ?: emptyList()
-    fun nameOf(f: java.io.File) = f.nameWithoutExtension
-    fun save(ctx: android.content.Context, name: String, bytes: ByteArray): java.io.File {
-        val safe = name.replace(Regex("[^A-Za-z0-9 _.-]"), "_").take(60).ifBlank { "Face" }
-        return java.io.File(dir(ctx), "$safe.bin").apply { writeBytes(bytes) }
+    /** Face id the watch uses (fnv1a over UTF-16LE, same as the fmc tools). */
+    fun dialId(seed: String): Long {
+        var h = 0x811C9DC5L
+        for (ch in seed) {
+            h = h xor (ch.code.toLong() and 0xffff)
+            h = (h * 0x01000193L) and 0xFFFFFFFFL
+        }
+        return 10000 + h % (0x7FFFFFFFL - 10000)
     }
 }
 
+/** Faces you've added are kept in Pace (with their preview) so you can switch between them. */
+object FaceLibrary {
+    fun dir(ctx: Context) = File(ctx.filesDir, "faces").apply { mkdirs() }
+    fun list(ctx: Context): List<File> =
+        dir(ctx).listFiles { f -> f.extension == "bin" }?.sortedByDescending { it.lastModified() } ?: emptyList()
+    fun nameOf(f: File) = f.nameWithoutExtension
+    fun preview(f: File) = File(f.parentFile, f.nameWithoutExtension + ".png")
+    fun safe(name: String) = name.trim().replace(Regex("[^A-Za-z0-9 _.-]"), "_").take(60).ifBlank { "Face" }
+    fun save(ctx: Context, name: String, bytes: ByteArray, preview: ByteArray? = null): File {
+        val f = File(dir(ctx), "${safe(name)}.bin").apply { writeBytes(bytes) }
+        preview?.let { preview(f).writeBytes(it) }
+        return f
+    }
+}
+
+/**
+ * One transfer at a time. The Pro 2 has 6 face slots; Pace always replaces the face it installed
+ * last, so the slots never fill up.
+ */
 class FaceUploader(
     private val watch: Watch,
+    private val prefs: Prefs,
     private val onDone: (String, Boolean) -> Unit = { _, _ -> },
     private val onProgress: (String?) -> Unit,
 ) {
     private var bytes: ByteArray? = null
     private var name = ""
+    private var label = ""
+    private var newId = 0L
+    private var oldId = 0L
 
     val busy get() = bytes != null
 
-    fun start(data: ByteArray, faceName: String) {
-        bytes = data; name = faceName
-        onProgress("Installing “$name”…")
+    fun start(data: ByteArray, label: String) {
+        val n = FaceFile.name(data) ?: run { onProgress("That file isn't a Watch Pro 2 face."); return }
+        bytes = data; name = n; this.label = label
+        oldId = prefs.sp.getLong("pace_dial_id", 0L)
+        newId = FaceFile.dialId(n + System.currentTimeMillis())
         watch.setFast(true)
+        onProgress("Installing “$label”…")
         watch.sendData(Cmd.FACE_INIT_1_REQUEST, byteArrayOf(A5))
-        watch.handler.postDelayed(timeout, 60_000)
+        bump()
     }
 
     private val timeout = Runnable {
         watch.setFast(false)
-        if (bytes != null) { bytes = null; onProgress("The watch stopped responding. Try again with the watch awake.") }
+        if (bytes != null) { bytes = null; onProgress("The watch stopped responding. Wake the watch and try again.") }
     }
 
-    private fun bump() { watch.handler.removeCallbacks(timeout); watch.handler.postDelayed(timeout, 60_000) }
+    private fun bump() { watch.handler.removeCallbacks(timeout); watch.handler.postDelayed(timeout, 45_000) }
 
-    fun onData(cmd: Cmd, p: ByteArray) {
+    private fun sendInit() {
         val b = bytes ?: return
-        bump()
+        val buf = ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(3.toByte()); buf.putInt(oldId.toInt()); buf.putInt(newId.toInt()); buf.putInt(b.size)
+        watch.sendData(Cmd.FACE_INIT_3_REQUEST, buf.array())
+    }
+
+    /** Handles face replies from either channel. Returns true if it was a face command. */
+    fun onData(cmd: Cmd, p: ByteArray): Boolean {
+        val b = bytes
         when (cmd) {
-            Cmd.FACE_INIT_1_REPLY -> {
-                if (p.isEmpty() || p[0].toInt() != 1) return fail("The watch refused the face (step 1).")
-                val buf = ByteBuffer.allocate(9).order(ByteOrder.BIG_ENDIAN)
-                buf.put(A5); buf.putInt(b.size); buf.putInt(SecureRandom().nextInt())
-                watch.sendData(Cmd.FACE_INIT_2_REQUEST, buf.array())
-            }
-            Cmd.FACE_INIT_2_REPLY -> {
-                if (p.isEmpty() || p[0].toInt() != 1) return fail("The watch refused the face (step 2). It may not have room.")
-                onProgress("Installing “$name”… 0%")
+            Cmd.FACE_INIT_1_REPLY, Cmd.FACE_INIT_3_REPLY, Cmd.FACE_INIT_2_REPLY, Cmd.FACE_CHUNK_REQUEST, Cmd.FACE_FINISH_ACK_1 -> {}
+            else -> return false
+        }
+        if (b == null) return true
+        bump()
+        val code = if (p.isNotEmpty()) p[0].toInt() and 0xff else -1
+        when (cmd) {
+            Cmd.FACE_INIT_1_REPLY -> if (code == 1) sendInit() else fail("The watch is busy. Try again in a moment.")
+            Cmd.FACE_INIT_3_REPLY, Cmd.FACE_INIT_2_REPLY -> when {
+                code == 1 -> onProgress("Installing “$label”… 0%")
+                code == 0x0A && oldId != 0L -> {
+                    // our old slot is gone (e.g. watch reset): add instead of replace
+                    oldId = 0L; prefs.sp.edit().remove("pace_dial_id").apply()
+                    watch.sendData(Cmd.FACE_INIT_1_REQUEST, byteArrayOf(A5))
+                }
+                code == 0x0A -> fail("The watch's 6 face slots are full. Remove a face on the watch and try again.")
+                else -> fail("The watch refused the face (code $code).")
             }
             Cmd.FACE_CHUNK_REQUEST -> {
+                if (p.size < 9) return true
                 val buf = ByteBuffer.wrap(p).order(ByteOrder.BIG_ENDIAN)
                 val offset = buf.int
                 val length = buf.int
-                val progress = if (buf.hasRemaining()) buf.get().toInt() and 0xff else 0
-                onProgress("Installing “$name”… $progress%")
-                val end = minOf(b.size, offset + length)
-                if (offset < 0 || offset >= end) return fail("Bad chunk request from the watch.")
-                watch.sendData(Cmd.DATA_CHUNK_WRITE_WATCHFACE, b.copyOfRange(offset, end))
+                val pct = buf.get().toInt() and 0xff
+                if (length <= 0 || offset < 0 || offset + length > b.size) { fail("Bad chunk request from the watch."); return true }
+                onProgress("Installing “$label”… $pct%")
+                watch.sendData(Cmd.DATA_CHUNK_WRITE_WATCHFACE, b.copyOfRange(offset, offset + length))
             }
             Cmd.FACE_FINISH_ACK_1 -> {
                 watch.sendData(Cmd.FACE_FINISH_ACK_2, byteArrayOf(A5))
-                val ok = p.isNotEmpty() && p[0].toInt() == 1
-                onDone(name, ok)
+                val ok = code == 1
+                if (ok) prefs.sp.edit().putLong("pace_dial_id", newId).apply()
                 bytes = null
                 watch.handler.removeCallbacks(timeout)
                 watch.setFast(false)
-                onProgress(if (ok) "“$name” installed ✓  Long-press the watch face to pick it." else "The watch rejected “$name”.")
+                onDone(label, ok)
+                onProgress(if (ok) "“$label” is on your watch ✓" else "The watch didn't accept “$label” (code $code).")
             }
-            else -> Log.d("PaceFace", "data cmd $cmd")
+            else -> Log.d("PaceFace", "face cmd $cmd")
         }
+        return true
     }
 
     private fun fail(msg: String) {

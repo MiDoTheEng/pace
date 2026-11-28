@@ -105,6 +105,7 @@ private fun App() {
     val tick by Live.tick.collectAsState()
     var tab by remember { mutableIntStateOf(0) }
     var scanning by remember { mutableStateOf(false) }
+    var faceStore by remember { mutableStateOf(false) }
     val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { Live.bump() }
     LaunchedEffect(Unit) { perms.launch(neededPermissions(ctx).toTypedArray()) }
 
@@ -125,19 +126,20 @@ private fun App() {
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (tab) {
-                0 -> key(tick) { TodayTab { scanning = true } }
+                0 -> key(tick) { TodayTab(onScan = { scanning = true }, onStore = { faceStore = true }) }
                 1 -> key(tick) { WorkoutsTab() }
                 else -> SettingsTab(tick)
             }
         }
     }
     if (scanning) ScanDialog { scanning = false }
+    if (faceStore) FaceStoreDialog { faceStore = false; Live.bump() }
 }
 
 // ---------------- Today ----------------
 
 @Composable
-private fun TodayTab(onScan: () -> Unit) {
+private fun TodayTab(onScan: () -> Unit, onStore: () -> Unit) {
     val ctx = LocalContext.current
     val prefs = remember { Prefs(ctx) }
     val db = remember { Db.get(ctx) }
@@ -170,7 +172,7 @@ private fun TodayTab(onScan: () -> Unit) {
                 Stat("SPO2 %", db.latest("spo2")?.second?.toString() ?: "—", Modifier.weight(1f), db.latest("spo2")?.first)
                 Stat("STRESS", db.latest("stress")?.second?.toString() ?: "—", Modifier.weight(1f), db.latest("stress")?.first)
             }
-            FaceGallery(prefs)
+            FaceGallery(prefs, onStore)
         }
     }
 }
@@ -408,7 +410,7 @@ private fun SettingsTab(tick: Long) {
 }
 
 @Composable
-private fun FaceGallery(prefs: Prefs) {
+private fun FaceGallery(prefs: Prefs, onStore: () -> Unit) {
     val ctx = LocalContext.current
     var faces by remember { mutableStateOf(FaceLibrary.list(ctx)) }
     var confirmDelete by remember { mutableStateOf<java.io.File?>(null) }
@@ -422,7 +424,7 @@ private fun FaceGallery(prefs: Prefs) {
     Panel {
         Section("WATCH FACES")
         if (faces.isEmpty()) {
-            Text("Add a CMF Watch Pro 2 face file (.bin). It's kept here so you can switch faces with one tap.", color = Dim, fontSize = 13.sp)
+            Text("Get faces from the Face Store. They're kept here so you can switch with one tap.", color = Dim, fontSize = 13.sp)
             Spacer(Modifier.height(10.dp))
         }
         androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -434,16 +436,15 @@ private fun FaceGallery(prefs: Prefs) {
                         .background(if (active) Red.copy(alpha = .18f) else Line)
                         .androidx_combinedClick(
                             onClick = {
-                                ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE).setData(Uri.fromFile(f)))
+                                ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE).setData(Uri.fromFile(f))
+                                    .putExtra(WatchService.EXTRA_LABEL, name))
                             },
                             onLongClick = { confirmDelete = f },
                         )
                         .padding(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Box(Modifier.size(64.dp).clip(CircleShape).background(Bg), contentAlignment = Alignment.Center) {
-                        Text(name.take(2).uppercase(), color = if (active) Red else Fg, fontFamily = Mono, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    }
+                    FaceImage(null, FaceLibrary.preview(f), 64.dp, 4, name)
                     Spacer(Modifier.height(6.dp))
                     Text(name, color = Fg, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(if (active) "ON WATCH" else "TAP TO USE", color = if (active) Red else Dim, fontFamily = Mono, fontSize = 9.sp)
@@ -452,15 +453,15 @@ private fun FaceGallery(prefs: Prefs) {
             item {
                 Column(
                     Modifier.width(104.dp).clip(RoundedCornerShape(18.dp)).background(Line)
-                        .clickable { pick.launch(arrayOf("*/*")) }.padding(10.dp),
+                        .clickable { onStore() }.padding(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(Modifier.size(64.dp).clip(CircleShape).background(Bg), contentAlignment = Alignment.Center) {
                         Text("+", color = Red, fontSize = 30.sp)
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text("Add face", color = Fg, fontSize = 12.sp)
-                    Text(".BIN FILE", color = Dim, fontFamily = Mono, fontSize = 9.sp)
+                    Text("Get faces", color = Fg, fontSize = 12.sp)
+                    Text("FACE STORE", color = Dim, fontFamily = Mono, fontSize = 9.sp)
                 }
             }
         }
@@ -472,7 +473,7 @@ private fun FaceGallery(prefs: Prefs) {
             onDismissRequest = { confirmDelete = null },
             title = { Text("Remove “${FaceLibrary.nameOf(f)}” from Pace?") },
             text = { Text("This only removes it from the gallery. It stays on the watch until you pick another face.") },
-            confirmButton = { TextButton(onClick = { f.delete(); faces = FaceLibrary.list(ctx); confirmDelete = null }) { Text("Remove", color = Danger) } },
+            confirmButton = { TextButton(onClick = { f.delete(); FaceLibrary.preview(f).delete(); faces = FaceLibrary.list(ctx); confirmDelete = null }) { Text("Remove", color = Danger) } },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } },
         )
     }
