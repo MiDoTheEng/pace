@@ -173,6 +173,23 @@ object Aod {
         return hdr + tree + resources + hdr
     }
 
+    /**
+     * True if the face's always-on screen was written by an earlier Pace build: either v2
+     * (its background points at the last image in the file) or v1 (only preview + clock, no image).
+     */
+    fun madeByPace(b: ByteArray): Boolean {
+        val top = top(b) ?: return false
+        val kids = top.firstOrNull { it.tag == 0x22 }?.let { nodes(it.v) } ?: return false
+        if (kids.isEmpty() || kids[0].tag != 0x28) return false
+        if (kids.drop(1).none { it.tag == 0x30 }) return true // v1
+        val img = kids.getOrNull(1)?.takeIf { it.tag == 0x30 }?.let { nodes(it.v)?.firstOrNull() } ?: return false
+        if (img.tag != 0x01 || img.v.size < 25) return false
+        val tl = u16(b, 0x25)
+        var off = 0x27 + tl; var last = -1L
+        while (off + 8 <= b.size - HDR) { last = off.toLong(); off += 8 + u32(b, off + 4).toInt() }
+        return u32(img.v, 21) == last && last > 0
+    }
+
     /** Takes seconds and heart rate out of a face's own always-on screen (they make it flicker). */
     fun calm(b: ByteArray): ByteArray? {
         val top = top(b) ?: return null

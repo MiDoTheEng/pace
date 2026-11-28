@@ -236,10 +236,6 @@ fun FaceStoreDialog(onDismiss: () -> Unit) {
                 author?.let { a ->
                     InputChip(selected = true, onClick = { author = null }, label = { Text("By $a  ✕") })
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("Add an always-on screen to faces that don't have one", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Switch(autoAod, { autoAod = it; prefs.sp.edit().putBoolean("auto_aod", it).apply() })
-                }
                 status?.let { Text(it, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp)) }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 6.dp)) }
                 Spacer(Modifier.height(8.dp))
@@ -285,11 +281,9 @@ fun FaceStoreDialog(onDismiss: () -> Unit) {
                     Spacer(Modifier.height(4.dp))
                     val b = bin
                     val st = remember(b) { b?.let { Aod.state(it) } }
-                    val canMake = remember(b) { b != null && Aod.state(b) != AodState.CLOCK && Aod.make(b) != null }
                     Text(
                         when {
                             st == AodState.CLOCK -> "Always-on display: included ✓"
-                            st != null && canMake && autoAod -> "Always-on display: Pace will make one from this face ✓"
                             st == AodState.EMPTY -> "Always-on display: the face has an empty one (black screen)"
                             st == AodState.NONE -> "Always-on display: not included"
                             binFailed -> "Couldn't check the always-on display"

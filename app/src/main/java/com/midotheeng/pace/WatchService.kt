@@ -65,6 +65,7 @@ class WatchService : Service(), WatchEvents {
         super.onCreate()
         instance = this
         prefs = Prefs(this)
+        cleanLibraryOnce()
         createChannels()
         goForeground()
         watch = Watch(this, prefs, this)
@@ -161,19 +162,32 @@ class WatchService : Service(), WatchEvents {
             else -> {
                 var data = bytes!!
                 // No always-on screen (or an empty one)? Build one from the face's own clock.
-                if (prefs.sp.getBoolean("auto_aod", true)) {
-                    data = if (Aod.state(data) == AodState.CLOCK) Aod.calm(data) ?: data else Aod.make(data) ?: data
+                // Faces are sent exactly as downloaded. (Pace's own always-on screens are switched off:
+                // they were never verified on a real watch and are the likely cause of a watch reset.)
+                if (Aod.madeByPace(data)) {
+                    Live.faceStatus = "This copy of “$shown” has an always-on screen from an older Pace. Get it again from the Face Store."
+                    return
                 }
-                // keep the (possibly improved) copy so it shows up in the face gallery
-                try {
-                    if (uri.scheme == "file") { val f = java.io.File(uri.path!!); if (f.parentFile == FaceLibrary.dir(this)) f.writeBytes(data) }
-                    else FaceLibrary.save(this, shown, data)
-                } catch (_: Exception) {}
+                try { if (uri.scheme != "file") FaceLibrary.save(this, shown, data) } catch (_: Exception) {}
                 val send = data
                 watch.handler.post { faces.start(send, shown) }
                 "Starting…"
             }
         }
+    }
+
+    /** One-time: remove gallery copies that carry an always-on screen written by an older Pace build. */
+    private fun cleanLibraryOnce() {
+        if (prefs.sp.getBoolean("aod_cleanup_done", false)) return
+        Thread {
+            try {
+                FaceLibrary.list(this).forEach { f ->
+                    if (try { Aod.madeByPace(f.readBytes()) } catch (_: Exception) { false }) { f.delete(); FaceLibrary.preview(f).delete() }
+                }
+            } catch (_: Exception) {}
+            prefs.sp.edit().putBoolean("aod_cleanup_done", true).putBoolean("auto_aod", false).apply()
+            Live.bump()
+        }.start()
     }
 
     private fun deleteFace(id: Long, label: String) {

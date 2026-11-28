@@ -240,6 +240,8 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
                     Log.i(TAG, "key rejected, pairing again")
                     freshTried = true
                     prefs.authKey = null
+                    // A rejected key usually means the watch was reset: the faces Pace added are gone.
+                    prefs.sp.edit().remove("pace_dial_ids").remove("watch_dials").remove("current_face").apply()
                     closeGatt()
                     setState(LinkState.CONNECTING)
                     handler.postDelayed({ if (wanted && gatt == null) connect() }, 1500)
