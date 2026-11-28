@@ -167,6 +167,7 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
     private fun closeGatt() {
         handler.removeCallbacks(directTimeout)
         handler.removeCallbacks(opTimeout)
+        handler.removeCallbacks(nonceRetry)
         ops.clear(); busy = false
         gatt?.let { try { it.disconnect(); it.close() } catch (_: Exception) {} }
         gatt = null
@@ -179,6 +180,7 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
     private val random1 = ByteArray(16)
     private val appSecret = ByteArray(16)
     private var longKey: ByteArray? = null
+    private var freshTried = false
 
     private fun startAuth() {
         setState(LinkState.AUTHENTICATING)
@@ -190,6 +192,17 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
         } else {
             Log.i(TAG, "no key yet, asking watch for secret")
             enqueue(Op.Write(Uuids.SHELL_WRITE, "AT GETSECRET".toByteArray()))
+        }
+    }
+
+    private var nonceTries = 0
+    private val nonceRetry: Runnable = object : Runnable {
+        override fun run() {
+            if (state == LinkState.AUTHENTICATING && nonceTries < 3) {
+                nonceTries++
+                send(Cmd.AUTH_NONCE_REQUEST, byteArrayOf(A5))
+                handler.postDelayed(this, 4000)
+            }
         }
     }
 
@@ -221,15 +234,33 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
                 setKey(k1)
                 sendPhoneName()
             }
-            Cmd.AUTH_FAILED -> fail("The watch rejected the key. Re-pair from the app.")
-            Cmd.AUTH_WATCH_MAC -> send(Cmd.AUTH_NONCE_REQUEST, byteArrayOf(A5))
+            Cmd.AUTH_FAILED -> {
+                if (!freshTried && !prefs.authKey.isNullOrBlank()) {
+                    // Saved key no longer valid (watch restarted/reset): pair again automatically, once.
+                    Log.i(TAG, "key rejected, pairing again")
+                    freshTried = true
+                    prefs.authKey = null
+                    closeGatt()
+                    setState(LinkState.CONNECTING)
+                    handler.postDelayed({ if (wanted && gatt == null) connect() }, 1500)
+                } else {
+                    fail("The watch wouldn't pair. Unbind it in Nothing X (or reset the watch), close Nothing X, then tap Re-pair in Pace.")
+                }
+            }
+            Cmd.AUTH_WATCH_MAC -> {
+                send(Cmd.AUTH_NONCE_REQUEST, byteArrayOf(A5))
+                nonceTries = 1
+                handler.postDelayed(nonceRetry, 4000)
+            }
             Cmd.AUTH_NONCE_REPLY -> {
+                handler.removeCallbacks(nonceRetry)
                 val k = longKey ?: return
                 setKey(CmfCodec.sha256(p, k).copyOfRange(0, 16))
                 send(Cmd.AUTHENTICATED_CONFIRM_REQUEST, byteArrayOf(A5))
             }
             Cmd.AUTHENTICATED_CONFIRM_REPLY -> {
                 retries = 1
+                freshTried = false
                 setState(LinkState.READY)
                 events.onReady()
             }

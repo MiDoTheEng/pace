@@ -94,7 +94,7 @@ class CmfCodec {
     private val buffers = HashMap<Cmd, Pair<Int, ByteArrayOutputStream>>()
 
     private fun shouldEncrypt(cmd: Cmd?) = when (cmd) {
-        Cmd.AUTH_PAIR_REQUEST, Cmd.AUTH_PAIR_REPLY,
+        Cmd.AUTH_PAIR_REQUEST, Cmd.AUTH_PAIR_REPLY, Cmd.AUTH_FAILED,
         Cmd.DATA_CHUNK_WRITE_AGPS, Cmd.DATA_CHUNK_WRITE_WATCHFACE -> false
         else -> true
     }
