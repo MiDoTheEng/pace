@@ -89,9 +89,25 @@ class Sync(private val ctx: Context, private val watch: Watch, private val onCha
         running = false
         prefs.lastSync = System.currentTimeMillis()
         val queued = newWorkouts.filter { it.status == "queued" }
+        val fresh = newWorkouts.filter { it.status == "ready" && it.start > System.currentTimeMillis() - 3 * 86_400_000L }
         newWorkouts.clear()
         onChange()
         queued.forEach { Uploader.upload(ctx, it.start, onChange) }
+        if (fresh.isNotEmpty()) notifyNew(fresh)
+    }
+
+    /** Free route: one tap opens Strava's upload page with the files ready. */
+    private fun notifyNew(list: List<Workout>) {
+        val starts = list.map { it.start }.toLongArray()
+        val pi = android.app.PendingIntent.getActivity(
+            ctx, 4, android.content.Intent(ctx, StravaWebActivity::class.java).putExtra(StravaWebActivity.EXTRA_STARTS, starts),
+            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val title = if (list.size == 1) "New workout: ${list[0].name}" else "${list.size} new workouts"
+        val n = androidx.core.app.NotificationCompat.Builder(ctx, WatchService.CH_ALERT)
+            .setSmallIcon(R.drawable.ic_notif).setContentTitle(title).setContentText("Tap to send to Strava")
+            .setContentIntent(pi).setAutoCancel(true).build()
+        try { (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).notify(4, n) } catch (_: Exception) {}
     }
 
     companion object { const val TAG = "PaceSync" }

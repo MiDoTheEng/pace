@@ -284,8 +284,11 @@ private fun WorkoutsTab() {
     val fmt = remember { SimpleDateFormat("EEE d MMM · HH:mm", Locale.getDefault()) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Header("WORKOUTS") }
-        if (!prefs.stravaConnected) item {
-            Panel { Text("Connect Strava in Settings to upload workouts automatically.", color = Dim) }
+        val unsent = list.filter { it.status == "ready" || it.status == "failed" }
+        if (!prefs.stravaConnected && unsent.isNotEmpty()) item {
+            PillButton("SEND ${minOf(unsent.size, 25)} TO STRAVA", StravaOrange, Modifier.fillMaxWidth()) {
+                StravaWebActivity.open(ctx, unsent.take(25).map { it.start })
+            }
         }
         if (list.isEmpty()) item {
             Panel { Text("No workouts yet. Record one on the watch, then tap Sync now.", color = Dim) }
@@ -310,9 +313,10 @@ private fun WorkoutsTab() {
                             ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.strava.com/activities/${w.stravaId}")))
                         }
                         "uploading", "queued" -> Text("Uploading to Strava…", color = StravaOrange, fontSize = 14.sp)
+                        "sent" -> Text("Sent to Strava ✓", color = StravaOrange, fontSize = 14.sp)
                         else -> if (prefs.stravaConnected) PillButton(if (w.status == "failed") "RETRY UPLOAD" else "UPLOAD TO STRAVA", StravaOrange) {
                             Uploader.upload(ctx, w.start) { Live.bump() }
-                        }
+                        } else PillButton("SEND TO STRAVA", StravaOrange) { StravaWebActivity.open(ctx, listOf(w.start)) }
                     }
                     PillButton("SHARE FILE", Line) { share(ctx, w) }
                 }
@@ -395,35 +399,46 @@ private fun StravaPanel(prefs: Prefs) {
     val ctx = LocalContext.current
     var id by remember { mutableStateOf(prefs.stravaClientId ?: "") }
     var secret by remember { mutableStateOf(prefs.stravaSecret ?: "") }
+    var showApi by remember { mutableStateOf(prefs.stravaConnected) }
+    val webLogin = prefs.sp.getBoolean("strava_web_login", false)
     Panel {
         Section("STRAVA")
         if (prefs.stravaConnected) {
-            Text("Connected" + (prefs.stravaAthlete?.let { " as $it" } ?: ""), color = StravaOrange, fontWeight = FontWeight.Bold)
+            Text("Automatic upload on" + (prefs.stravaAthlete?.let { " · $it" } ?: ""), color = StravaOrange, fontWeight = FontWeight.Bold)
             Toggle("Upload new workouts automatically", prefs.autoUpload) { prefs.autoUpload = it }
             Spacer(Modifier.height(6.dp))
-            PillButton("DISCONNECT", Line) { Strava(ctx).logout(); Live.bump() }
-        } else {
+            PillButton("DISCONNECT API", Line) { Strava(ctx).logout(); Live.bump() }
+            return@Panel
+        }
+        Text(
+            "Free mode: after each sync you get a notification. Tap it and Pace opens Strava's upload page with the workout files already picked; you just tap Save.",
+            color = Dim, fontSize = 13.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        PillButton(if (webLogin) "LOGGED IN ✓ (LOG IN AGAIN)" else "LOG IN TO STRAVA", StravaOrange) { StravaWebActivity.open(ctx, emptyList()) }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            if (showApi) "Fully automatic upload (needs a Strava subscription)" else "Have a Strava subscription? Tap for fully automatic upload ›",
+            color = Fg, fontSize = 14.sp, modifier = Modifier.clickable { showApi = !showApi },
+        )
+        if (showApi) {
+            Spacer(Modifier.height(6.dp))
             Text(
-                "One-time setup (2 minutes):\n" +
-                    "1. On strava.com open Settings → My API Application (strava.com/settings/api).\n" +
+                "1. On strava.com open strava.com/settings/api.\n" +
                     "2. Create an app: any name, website http://localhost, Authorization Callback Domain: localhost\n" +
-                    "3. Copy the Client ID and Client Secret here, then tap Connect.",
+                    "3. Paste the Client ID and Client Secret here, then tap Connect.",
                 color = Dim, fontSize = 13.sp,
             )
             Spacer(Modifier.height(8.dp))
             Field("Client ID", id, KeyboardType.Number) { id = it; prefs.stravaClientId = it.trim() }
             Field("Client Secret", secret, KeyboardType.Password, secretField = true) { secret = it; prefs.stravaSecret = it.trim() }
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PillButton("CONNECT STRAVA", StravaOrange) {
-                    if (id.isBlank() || secret.isBlank()) {
-                        Toast.makeText(ctx, "Enter the Client ID and Secret first", Toast.LENGTH_SHORT).show()
-                    } else {
-                        prefs.stravaClientId = id.trim(); prefs.stravaSecret = secret.trim()
-                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Strava(ctx).authUrl()))
-                    }
+            PillButton("CONNECT API", StravaOrange) {
+                if (id.isBlank() || secret.isBlank()) {
+                    Toast.makeText(ctx, "Enter the Client ID and Secret first", Toast.LENGTH_SHORT).show()
+                } else {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Strava(ctx).authUrl()))
                 }
-                PillButton("OPEN API PAGE", Line) { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.strava.com/settings/api"))) }
             }
         }
     }

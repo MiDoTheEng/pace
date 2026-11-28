@@ -6,7 +6,7 @@ A better companion app for the **CMF Watch Pro 2** on Android (built for a Nothi
 - Notifications from the apps you pick, newest message only, no duplicates, queued while the watch is out of range
 - Incoming calls, music info + controls, find my phone / find my watch
 - Syncs steps, heart rate, SpO2, stress and **workouts with GPS + heart rate**
-- Uploads workouts to **Strava** automatically (TCX with GPS + HR, correct sport type)
+- Gets workouts onto **Strava** for free (one tap via Strava's upload page), or fully automatic with a Strava subscription
 
 ## Install
 Download `Pace.apk` from the **latest** release and install it.
@@ -15,8 +15,9 @@ Download `Pace.apk` from the **latest** release and install it.
 1. In Nothing X: *My devices → Device settings → Unbind device*, then disable/uninstall Nothing X (two apps can't hold the watch at once).
 2. Open Pace, allow Bluetooth + notifications, tap **Find watch**, pick your watch.
 3. Finish the checklist: notification access + unrestricted battery.
-4. Settings → Strava: create your own API app at https://www.strava.com/settings/api
-   (Website `http://localhost`, Authorization Callback Domain `localhost`), paste the Client ID + Secret, tap **Connect Strava**.
+4. Settings → Strava → **Log in to Strava** (free). After each sync you get a notification; tap it and Pace opens
+   Strava's upload page with the workout files already picked — just tap *Save & View*.
+   With a Strava subscription you can instead use the API for fully automatic uploads (Settings → Strava).
 
 ## License
 GNU AGPL v3 or later. The CMF watch protocol (pairing, encryption, data formats) is ported from
