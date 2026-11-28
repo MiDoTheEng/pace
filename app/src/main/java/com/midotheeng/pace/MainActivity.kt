@@ -351,17 +351,34 @@ private fun OnWatchList(prefs: Prefs) {
     val dials = WatchDials.list(prefs)
     var confirm by remember { mutableStateOf<WatchDial?>(null) }
     Spacer(Modifier.height(14.dp))
-    Text("ON YOUR WATCH", color = Red, fontFamily = Mono, fontSize = 11.sp)
+    Text("ON YOUR WATCH  ·  tap one to use it", color = Red, fontFamily = Mono, fontSize = 11.sp)
     if (dials.isEmpty()) {
         Text("The list appears after the watch connects.", color = Dim, fontSize = 13.sp)
     }
+    val current = prefs.sp.getString("current_face", null)
     dials.forEach { d ->
-        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            val lib = FaceLibrary.list(ctx).firstOrNull { FaceLibrary.nameOf(it) == FaceLibrary.safe(d.name) }
+        val lib = FaceLibrary.list(ctx).firstOrNull { FaceLibrary.nameOf(it) == FaceLibrary.safe(d.name) }
+        val inUse = lib != null && FaceLibrary.nameOf(lib) == current
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                .background(if (inUse) Red.copy(alpha = .14f) else Color.Transparent)
+                .clickable {
+                    if (lib != null) {
+                        // The watch switches to a face when it finishes receiving it, so re-send our copy.
+                        ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE)
+                            .setData(Uri.fromFile(lib)).putExtra(WatchService.EXTRA_LABEL, FaceLibrary.nameOf(lib)))
+                    } else {
+                        Live.faceStatus = "Pace can't switch to “${d.name}” from the phone (it doesn't have that face's file). " +
+                            "On the watch: long-press the face, then swipe to it."
+                    }
+                }
+                .padding(vertical = 4.dp, horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             FaceImage(null, lib?.let { FaceLibrary.preview(it) }, 36.dp, 8, d.name)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(d.name, color = Fg, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(d.name + if (inUse) "  · IN USE" else "", color = if (inUse) Red else Fg, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val aod = lib?.let { FaceLibrary.aod(it) }
                 Text(
                     (if (d.builtIn) "Came with the watch" else if (d.fromPace) "Added by Pace" else "Added by Nothing X") +
