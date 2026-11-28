@@ -74,6 +74,7 @@ class FaceUploader(
     private var oldId = 0L
     private var newId = 0L
     private var madeRoom = false
+    private var deleteOnly = false
     /** Face ids the watch reported (Nothing X / stock faces). */
     private var listed: List<Long> = emptyList()
 
@@ -83,9 +84,17 @@ class FaceUploader(
         prefs.sp.getString("pace_dial_ids", "")!!.split(",").mapNotNull { it.toLongOrNull() }.toMutableList()
     private fun savePaceIds(l: List<Long>) = prefs.sp.edit().putString("pace_dial_ids", l.joinToString(",")).apply()
 
+    /** Remove one face from the watch. [filler] is any valid face file (the watch still pulls data). */
+    fun delete(id: Long, filler: ByteArray, label: String) {
+        if (FaceFile.name(filler) == null) { onProgress("Couldn't prepare the delete."); return }
+        bytes = filler; this.label = label; madeRoom = true; deleteOnly = true
+        watch.setFast(true)
+        begin(Step.DELETE, id)
+    }
+
     fun start(data: ByteArray, label: String) {
         val n = FaceFile.name(data) ?: run { onProgress("That file isn't a Watch Pro 2 face."); return }
-        bytes = data; this.label = label; madeRoom = false
+        bytes = data; this.label = label; madeRoom = false; deleteOnly = false
         newId = FaceFile.dialId(n + System.currentTimeMillis())
         watch.setFast(true)
         val last = paceIds().lastOrNull()
@@ -121,7 +130,9 @@ class FaceUploader(
             Cmd.FACE_LIST -> {
                 if (p.size >= 4) {
                     val bb = ByteBuffer.wrap(p, 4, p.size - 4).order(ByteOrder.LITTLE_ENDIAN)
-                    listed = buildList { while (bb.remaining() >= 4) { val v = bb.int.toLong() and 0xffffffffL; if (v != 0xffffffffL) add(v) } }
+                    listed = buildList { while (bb.remaining() >= 4) { val v = bb.int.toLong() and 0xffffffffL; if (v != 0xffffffffL && v != 0L) add(v) } }
+                    prefs.sp.edit().putString("watch_dials", listed.joinToString(",")).apply()
+                    Live.bump()
                 }
                 return true
             }
@@ -148,12 +159,13 @@ class FaceUploader(
             Cmd.FACE_FINISH_ACK_1 -> {
                 watch.sendData(Cmd.FACE_FINISH_ACK_2, byteArrayOf(A5))
                 if (step == Step.DELETE) {
-                    // Either removed, or it wasn't there any more: forget it and add the new face.
-                    savePaceIds(paceIds().filter { it != oldId })
-                    listed = listed.filter { it != oldId }
-                    watch.handler.postDelayed({ if (bytes != null) begin(Step.APPEND, 0) }, 600)
+                    // Either removed, or it wasn't there any more: forget it, then add the new face.
+                    forget(oldId)
+                    if (deleteOnly) finish(true, if (code == 1) "Removed “$label” from the watch ✓" else "“$label” was already gone from the watch.")
+                    else watch.handler.postDelayed({ if (bytes != null) begin(Step.APPEND, 0) }, 600)
                 } else if (code == 1) {
                     savePaceIds(paceIds().filter { it != newId } + newId)
+                    prefs.sp.edit().putString("dial_name_$newId", label).apply()
                     finish(true, "“$label” is on your watch ✓")
                 } else if (!madeRoom) {
                     // Watch is full. Remove an older Pace face, else a face from the watch's own list.
@@ -170,7 +182,14 @@ class FaceUploader(
         return true
     }
 
+    private fun forget(id: Long) {
+        savePaceIds(paceIds().filter { it != id })
+        listed = listed.filter { it != id }
+        prefs.sp.edit().putString("watch_dials", listed.joinToString(",")).remove("dial_name_$id").apply()
+    }
+
     private fun finish(ok: Boolean, msg: String) {
+        if (deleteOnly) { deleteOnly = false; bytes = null; watch.handler.removeCallbacks(timeout); watch.setFast(false); Live.bump(); onProgress(msg); return }
         bytes = null
         watch.handler.removeCallbacks(timeout)
         watch.setFast(false)
@@ -179,4 +198,24 @@ class FaceUploader(
     }
 
     private fun fail(msg: String) = finish(false, msg)
+}
+
+
+/** A face that's on the watch right now. */
+data class WatchDial(val id: Long, val name: String, val builtIn: Boolean, val fromPace: Boolean)
+
+object WatchDials {
+    fun list(prefs: Prefs): List<WatchDial> {
+        val listed = prefs.sp.getString("watch_dials", "")!!.split(",").mapNotNull { it.toLongOrNull() }
+        val pace = prefs.sp.getString("pace_dial_ids", "")!!.split(",").mapNotNull { it.toLongOrNull() }
+        var n = 0
+        return (listed + pace).distinct().map { id ->
+            val name = prefs.sp.getString("dial_name_$id", null)
+            when {
+                name != null -> WatchDial(id, name, builtIn = false, fromPace = true)
+                id in 1..300 -> WatchDial(id, "Built-in face", builtIn = true, fromPace = false)
+                else -> WatchDial(id, "Nothing X face ${++n}", builtIn = false, fromPace = id in pace)
+            }
+        }
+    }
 }

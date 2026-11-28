@@ -346,6 +346,45 @@ private fun WorkoutsTab() {
 }
 
 @Composable
+private fun OnWatchList(prefs: Prefs) {
+    val ctx = LocalContext.current
+    val dials = WatchDials.list(prefs)
+    var confirm by remember { mutableStateOf<WatchDial?>(null) }
+    Spacer(Modifier.height(14.dp))
+    Text("ON YOUR WATCH", color = Red, fontFamily = Mono, fontSize = 11.sp)
+    if (dials.isEmpty()) {
+        Text("The list appears after the watch connects.", color = Dim, fontSize = 13.sp)
+    }
+    dials.forEach { d ->
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            val lib = FaceLibrary.list(ctx).firstOrNull { FaceLibrary.nameOf(it) == FaceLibrary.safe(d.name) }
+            FaceImage(null, lib?.let { FaceLibrary.preview(it) }, 36.dp, 8, d.name)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(d.name, color = Fg, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (d.builtIn) "Can't be removed" else if (d.fromPace) "Added by Pace" else "Added by Nothing X", color = Dim, fontSize = 11.sp)
+            }
+            if (!d.builtIn) TextButton(onClick = { confirm = d }) { Text("Delete", color = Danger) }
+        }
+    }
+    confirm?.let { d ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text("Delete “${d.name}” from the watch?") },
+            text = { Text("It's removed from the watch. If it came from the Face Store you can put it back any time.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE_DELETE)
+                        .putExtra(WatchService.EXTRA_ID, d.id).putExtra(WatchService.EXTRA_LABEL, d.name))
+                    confirm = null
+                }) { Text("Delete", color = Danger) }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
 private fun FaceStatusLine() {
     val s by Live.face.collectAsState()
     s?.let { Spacer(Modifier.height(8.dp)); Text(it, color = Fg, fontSize = 13.sp) }
@@ -498,6 +537,7 @@ private fun FaceGallery(prefs: Prefs, onStore: () -> Unit) {
             }
         }
         FaceStatusLine()
+        OnWatchList(prefs)
         if (faces.isNotEmpty()) Text("Long-press a face to remove it.", color = Dim, fontSize = 11.sp)
     }
     confirmDelete?.let { f ->

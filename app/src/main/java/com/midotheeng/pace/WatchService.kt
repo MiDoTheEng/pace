@@ -83,6 +83,7 @@ class WatchService : Service(), WatchEvents {
             ACTION_HEALTH -> applyHealth()
             ACTION_STOP_RING -> stopRing()
             ACTION_FACE -> intent?.data?.let { installFace(it, intent.getStringExtra(EXTRA_LABEL)) }
+            ACTION_FACE_DELETE -> intent?.let { deleteFace(it.getLongExtra(EXTRA_ID, 0L), it.getStringExtra(EXTRA_LABEL) ?: "face") }
             ACTION_STOP -> { watch.disconnect(); stopSelf(); return START_NOT_STICKY }
             else -> watch.connect()
         }
@@ -153,6 +154,20 @@ class WatchService : Service(), WatchEvents {
                 "Starting…"
             }
         }
+    }
+
+    private fun deleteFace(id: Long, label: String) {
+        if (id == 0L) return
+        if (watch.state != LinkState.READY) { Live.faceStatus = "Connect the watch first, then try again."; return }
+        if (faces.busy) { Live.faceStatus = "Busy with another face, please wait."; return }
+        Live.faceStatus = "Removing “$label”…"
+        Thread {
+            // The watch still pulls a file during a delete; any valid face works as filler.
+            val filler = FaceLibrary.list(this).minByOrNull { it.length() }?.readBytes()
+                ?: try { Catalog.page(1, "").firstNotNullOfOrNull { f -> Catalog.get(f.binUrl).takeIf { FaceFile.name(it) != null } } } catch (_: Exception) { null }
+            if (filler == null) Live.faceStatus = "Couldn't prepare the delete (needs internet once)."
+            else watch.handler.post { faces.delete(id, filler, label) }
+        }.start()
     }
 
     override fun onKey(keyHex: String) { applyHealthOnReady = true }
@@ -355,6 +370,8 @@ class WatchService : Service(), WatchEvents {
         const val ACTION_STOP = "stop"
         const val ACTION_FACE = "face"
         const val EXTRA_LABEL = "label"
+        const val EXTRA_ID = "id"
+        const val ACTION_FACE_DELETE = "face_delete"
         @Volatile var instance: WatchService? = null
 
         fun start(ctx: Context, action: String? = null) {
