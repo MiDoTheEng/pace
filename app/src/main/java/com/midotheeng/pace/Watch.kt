@@ -106,7 +106,7 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
 
     // --- public API ---
 
-    fun connect() = handler.post {
+    fun connect(): Boolean = handler.post {
         wanted = true
         if (gatt != null) return@post
         val addr = prefs.address ?: return@post
@@ -126,7 +126,7 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
         }
     }
 
-    fun disconnect() = handler.post {
+    fun disconnect(): Boolean = handler.post {
         wanted = false
         closeGatt()
         setState(LinkState.OFF)
