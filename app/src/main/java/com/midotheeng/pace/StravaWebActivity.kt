@@ -71,7 +71,7 @@ class StravaWebActivity : Activity() {
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
                 if (starts.isEmpty()) { callback.onReceiveValue(null); return true }
                 val db = Db.get(this@StravaWebActivity)
-                val uris = starts.mapNotNull { db.workout(it) }.map { w ->
+                val uris = starts.toList().mapNotNull { db.workout(it) }.map { w ->
                     FileProvider.getUriForFile(this@StravaWebActivity, "$packageName.files", Tcx.write(this@StravaWebActivity, w))
                 }
                 callback.onReceiveValue(uris.toTypedArray())
