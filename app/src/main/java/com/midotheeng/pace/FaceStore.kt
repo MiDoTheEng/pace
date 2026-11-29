@@ -205,7 +205,6 @@ fun FaceStoreDialog(onDismiss: () -> Unit) {
     var author by remember { mutableStateOf<String?>(null) }
     var chosen by remember { mutableStateOf<StoreFace?>(null) }
     var installing by remember { mutableStateOf(false) }
-    var autoAod by remember { mutableStateOf(prefs.sp.getBoolean("auto_aod", true)) }
 
     LaunchedEffect(Unit) {
         val got = withContext(Dispatchers.IO) { try { Catalog.all(ctx) } catch (e: Exception) { null } }
@@ -263,6 +262,7 @@ fun FaceStoreDialog(onDismiss: () -> Unit) {
         // Fetch the face file right away so we can say what its always-on screen looks like.
         var bin by remember(f.id) { mutableStateOf<ByteArray?>(null) }
         var binFailed by remember(f.id) { mutableStateOf(false) }
+        var fullAod by remember(f.id) { mutableStateOf(prefs.sp.getBoolean("full_face_aod", false)) }
         LaunchedEffect(f.id) {
             bin = withContext(Dispatchers.IO) { try { Catalog.get(f.binUrl) } catch (_: Exception) { null } }
             binFailed = bin == null
@@ -291,6 +291,10 @@ fun FaceStoreDialog(onDismiss: () -> Unit) {
                         },
                         fontSize = 13.sp, textAlign = TextAlign.Center,
                     )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Show the full face in always-on mode", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Switch(fullAod, { fullAod = it })
+                    }
                     if (f.name.contains("3 pro", true)) Text("Made for the Watch 3 Pro — may not fit perfectly.", fontSize = 12.sp)
                 }
             },
@@ -310,7 +314,8 @@ fun FaceStoreDialog(onDismiss: () -> Unit) {
                         if (saved == null) Live.faceStatus = "Couldn't download “${f.name}”, or it isn't a Watch Pro 2 face."
                         else {
                             ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE)
-                                .setData(Uri.fromFile(saved)).putExtra(WatchService.EXTRA_LABEL, FaceLibrary.nameOf(saved)))
+                                .setData(Uri.fromFile(saved)).putExtra(WatchService.EXTRA_LABEL, FaceLibrary.nameOf(saved))
+                                .putExtra(WatchService.EXTRA_FULL_AOD, fullAod))
                             chosen = null
                         }
                     }

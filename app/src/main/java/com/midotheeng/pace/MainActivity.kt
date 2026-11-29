@@ -40,6 +40,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.asImageBitmap
@@ -108,6 +109,9 @@ private fun App() {
     val tick by Live.tick.collectAsState()
     var tab by remember { mutableIntStateOf(0) }
     var scanning by remember { mutableStateOf(false) }
+    // Kept outside the refresh below, so updates never jump the page back to the top.
+    val todayScroll = rememberScrollState()
+    val workoutsScroll = androidx.compose.foundation.lazy.rememberLazyListState()
     var faceStore by remember { mutableStateOf(false) }
     val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { Live.bump() }
     LaunchedEffect(Unit) { perms.launch(neededPermissions(ctx).toTypedArray()) }
@@ -129,8 +133,8 @@ private fun App() {
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (tab) {
-                0 -> key(tick) { TodayTab(onScan = { scanning = true }, onStore = { faceStore = true }) }
-                1 -> key(tick) { WorkoutsTab() }
+                0 -> key(tick) { TodayTab(todayScroll, onScan = { scanning = true }, onStore = { faceStore = true }) }
+                1 -> key(tick) { WorkoutsTab(workoutsScroll) }
                 else -> SettingsTab(tick)
             }
         }
@@ -189,12 +193,12 @@ private fun FullWatchDialog() {
 // ---------------- Today ----------------
 
 @Composable
-private fun TodayTab(onScan: () -> Unit, onStore: () -> Unit) {
+private fun TodayTab(scroll: androidx.compose.foundation.ScrollState, onScan: () -> Unit, onStore: () -> Unit) {
     val ctx = LocalContext.current
     val prefs = remember { Prefs(ctx) }
     val db = remember { Db.get(ctx) }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Header("PACE")
 
         Live.message?.let { Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.errorContainer).padding(14.dp)) { Text(it, color = MaterialTheme.colorScheme.onErrorContainer) } }
@@ -342,12 +346,12 @@ private fun ScanDialog(onDismiss: () -> Unit) {
 // ---------------- Workouts ----------------
 
 @Composable
-private fun WorkoutsTab() {
+private fun WorkoutsTab(listState: androidx.compose.foundation.lazy.LazyListState) {
     val ctx = LocalContext.current
     val prefs = remember { Prefs(ctx) }
     val list = remember { Db.get(ctx).workouts() }
     val fmt = remember { SimpleDateFormat("EEE d MMM · HH:mm", Locale.getDefault()) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Header("WORKOUTS") }
         val unsent = list.filter { it.status == "ready" || it.status == "failed" }
         if (!prefs.stravaConnected && unsent.isNotEmpty()) item {
@@ -434,6 +438,18 @@ private fun OnWatchList(prefs: Prefs) {
                         when (aod) { AodState.CLOCK -> " · AOD ✓"; AodState.EMPTY -> " · AOD empty"; AodState.NONE -> " · no AOD"; null -> "" },
                     color = Dim, fontSize = 11.sp,
                 )
+            }
+            if (lib != null) {
+                val full = prefs.sp.getBoolean("full_aod_${FaceLibrary.nameOf(lib)}", prefs.sp.getBoolean("full_face_aod", false))
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Full AOD", fontSize = 9.sp, color = Dim, fontFamily = Mono)
+                    Switch(full, { on ->
+                        // re-send this face with (or without) the full face as its always-on screen
+                        ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE)
+                            .setData(Uri.fromFile(lib)).putExtra(WatchService.EXTRA_LABEL, FaceLibrary.nameOf(lib))
+                            .putExtra(WatchService.EXTRA_FULL_AOD, on))
+                    }, modifier = Modifier.scale(0.8f))
+                }
             }
             if (!d.builtIn) TextButton(onClick = { confirm = d }) { Text("Delete", color = Danger) }
         }
@@ -530,11 +546,11 @@ private fun SettingsTab(tick: Long) {
 
         Panel {
             Section("ALWAYS-ON DISPLAY")
-            Toggle("Show the full watch face in always-on mode", prefs.sp.getBoolean("full_face_aod", false)) {
+            Toggle("New faces: show the full face in always-on mode", prefs.sp.getBoolean("full_face_aod", false)) {
                 prefs.sp.edit().putBoolean("full_face_aod", it).apply()
             }
             Text(
-                "Applies to faces you install or re-send from now on. The whole face stays on screen, so the " +
+                "The default for faces you install. You can also switch each face on its own under “On your watch” (Full AOD). The whole face stays on screen, so the " +
                     "watch battery drains much faster. Seconds are left out (they'd freeze). Experimental: if the " +
                     "watch restarts on its own, turn this off and re-send the face. Turn on always-on display in the watch's settings too.",
                 color = Dim, fontSize = 12.sp,

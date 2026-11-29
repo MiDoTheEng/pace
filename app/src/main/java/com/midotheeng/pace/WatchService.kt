@@ -89,7 +89,10 @@ class WatchService : Service(), WatchEvents {
             ACTION_REPAIR -> { watch.disconnect(); applyHealthOnReady = true; main.postDelayed({ watch.connect() }, 800) }
             ACTION_HEALTH -> applyHealth()
             ACTION_STOP_RING -> stopRing()
-            ACTION_FACE -> intent?.data?.let { installFace(it, intent.getStringExtra(EXTRA_LABEL)) }
+            ACTION_FACE -> intent?.data?.let {
+                val full = if (intent.hasExtra(EXTRA_FULL_AOD)) intent.getBooleanExtra(EXTRA_FULL_AOD, false) else null
+                installFace(it, intent.getStringExtra(EXTRA_LABEL), full)
+            }
             ACTION_FACE_REPLACE -> {
                 val id = intent?.getLongExtra(EXTRA_ID, 0L) ?: 0L
                 Live.full.value = null
@@ -174,7 +177,7 @@ class WatchService : Service(), WatchEvents {
 
     override fun onData(cmd: Cmd, payload: ByteArray) { faces.onData(cmd, payload) }
 
-    private fun installFace(uri: android.net.Uri, label: String?) {
+    private fun installFace(uri: android.net.Uri, label: String?, fullAod: Boolean? = null) {
         val bytes = try { contentResolver.openInputStream(uri)?.use { it.readBytes() } } catch (e: Exception) { null }
         val name = bytes?.let { FaceFile.name(it) }
         val shown = label ?: name ?: "face"
@@ -194,7 +197,9 @@ class WatchService : Service(), WatchEvents {
                 try { if (uri.scheme != "file") FaceLibrary.save(this, shown, data) } catch (_: Exception) {}
                 // Optional, off by default: keep the whole face on screen in always-on mode.
                 // Only the copy sent to the watch is changed; the gallery keeps the original.
-                if (prefs.sp.getBoolean("full_face_aod", false)) {
+                val key = "full_aod_${FaceLibrary.safe(shown)}"
+                if (fullAod != null) { prefs.sp.edit().putBoolean(key, fullAod).apply(); Live.bump() }
+                if (prefs.sp.getBoolean(key, prefs.sp.getBoolean("full_face_aod", false))) {
                     data = Aod.fullCopy(data) ?: data.also { Live.faceStatus = "Couldn't make a full-face always-on screen for “$shown”; sending it as it is." }
                 }
                 val send = data
@@ -435,6 +440,7 @@ class WatchService : Service(), WatchEvents {
         const val ACTION_FACE = "face"
         const val EXTRA_LABEL = "label"
         const val EXTRA_ID = "id"
+        const val EXTRA_FULL_AOD = "full_aod"
         const val ACTION_FACE_DELETE = "face_delete"
         const val ACTION_FACE_REPLACE = "face_replace"
         @Volatile var instance: WatchService? = null
