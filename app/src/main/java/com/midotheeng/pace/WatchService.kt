@@ -201,6 +201,9 @@ class WatchService : Service(), WatchEvents {
                 if (fullAod != null) { prefs.sp.edit().putBoolean(key, fullAod).apply(); Live.bump() }
                 if (prefs.sp.getBoolean(key, prefs.sp.getBoolean("full_face_aod", false))) {
                     data = Aod.fullCopy(data) ?: data.also { Live.faceStatus = "Couldn't make a full-face always-on screen for “$shown”; sending it as it is." }
+                } else if (prefs.sp.getBoolean("calm_aod", true)) {
+                    // stop always-on flicker: no seconds, heart rate or animations there
+                    Aod.calm(data)?.let { data = it }
                 }
                 val send = data
                 watch.handler.post { faces.start(send, shown) }

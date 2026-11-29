@@ -192,22 +192,40 @@ object Aod {
 
     private val SECONDS = setOf(0x12, 0x72, 0x0F)
 
-    /**
-     * Always-on screen = the normal face itself (like the face editor's "add always-on", which
-     * starts as a copy of the main screen). No new images: it points at the same ones, so it needs
-     * the same watch memory as the face already uses. Seconds are left out (they'd freeze).
-     */
-    fun fullCopy(b: ByteArray): ByteArray? {
+    /** A multi-frame picture (animation) becomes its first frame: same struct, count 1. */
+    private fun freezeStruct(c: ByteArray): ByteArray {
+        if (c.size < 21) return c
+        val cnt = u16(c, 19)
+        if (cnt <= 1) return c
+        val kind = c[18].toInt() and 0xff
+        val one = byteArrayOf(1, 0)
+        return when {
+            kind == 0x61 && c.size == 18 + 7 + 2 * cnt -> c.copyOfRange(0, 19) + one + c.copyOfRange(21, 27)
+            kind == 0x01 && c.size == 18 + 7 + 4 * (cnt - 1) -> c.copyOfRange(0, 19) + one + c.copyOfRange(21, 25)
+            else -> c
+        }
+    }
+
+    /** Freezes animations inside picture nodes (digits and hands are left alone). */
+    private fun freeze(tag: Int, v: ByteArray, depth: Int = 0): ByteArray {
+        if (tag == 0x60 || tag == 0x70 || tag in LEAF || depth > 12) return v
+        val ns = nodes(v) ?: return v
+        return enc(ns.map { n -> if (n.tag == 0x01 && tag == 0x30) N(n.tag, freezeStruct(n.v)) else N(n.tag, freeze(n.tag, n.v, depth + 1)) })
+    }
+
+    /** Always-on screen without anything that keeps redrawing: seconds, heart rate, animations. */
+    private fun calmKids(kids: List<N>): List<N> =
+        kids.filter { it.tag == 0x28 || (ids(it.v) intersect BUSY_IDS).isEmpty() }
+            .map { if (it.tag == 0x28) it else N(it.tag, freeze(it.tag, it.v)) }
+
+    private fun withAod(b: ByteArray, aodKids: List<N>): ByteArray? {
         val top = top(b) ?: return null
         val tl = u16(b, 0x25)
-        val main = top.firstOrNull { it.tag == 0x21 }?.let { nodes(it.v) } ?: return null
-        if (main.none { it.tag == 0x28 }) return null // the watch needs a preview on every screen
-        val kids = main.filter { it.tag == 0x28 || (ids(it.v) intersect SECONDS).isEmpty() }
         val out = ArrayList<N>()
         for (n in top) {
             if (n.tag == 0x22) continue
             out.add(n)
-            if (n.tag == 0x21) out.add(N(0x22, enc(kids)))
+            if (n.tag == 0x21) out.add(N(0x22, enc(aodKids)))
         }
         val body = enc(out)
         if (body.size > 0xFFFF) return null
@@ -228,32 +246,23 @@ object Aod {
         return hdr + tree + resources + hdr
     }
 
-    /** Takes seconds and heart rate out of a face's own always-on screen (they make it flicker). */
+    /**
+     * Always-on screen = the normal face itself (like the face editor's "add always-on", which
+     * starts as a copy of the main screen). No new images: it points at the same ones, so it needs
+     * the same watch memory as the face already uses. Seconds are left out (they'd freeze).
+     */
+    fun fullCopy(b: ByteArray): ByteArray? {
+        val main = top(b)?.firstOrNull { it.tag == 0x21 }?.let { nodes(it.v) } ?: return null
+        if (main.none { it.tag == 0x28 }) return null // the watch needs a preview on every screen
+        return withAod(b, calmKids(main))
+    }
+
+    /** The face's own always-on screen, minus seconds, heart rate and animations. Null if nothing changes. */
     fun calm(b: ByteArray): ByteArray? {
-        val top = top(b) ?: return null
-        val tl = u16(b, 0x25)
-        val aodNode = top.firstOrNull { it.tag == 0x22 } ?: return null
-        val kids = nodes(aodNode.v) ?: return null
-        val kept = kids.filter { it.tag == 0x28 || (ids(it.v) intersect BUSY_IDS).isEmpty() }
-        if (kept.size == kids.size) return null // nothing to change
-        if (kept.none { tags(it.v).let { t -> 0x60 in t || 0x70 in t } || it.tag == 0x60 || it.tag == 0x70 }) return null
-        val out = top.map { if (it.tag == 0x22) N(0x22, enc(kept)) else it }
-        val body = enc(out)
-        val delta = body.size - tl
-        val res = HashSet<Long>()
-        var off = 0x27 + tl
-        val end = b.size - HDR
-        while (off + 8 <= end) { res.add(off.toLong()); off += 8 + u32(b, off + 4).toInt() }
-        if (off != end) return null
-        val tb = enc(out.map { N(it.tag, shift(it.tag, it.v, delta, res, 0)) })
-        val tree = ByteArray(3 + tb.size)
-        tree[0] = 0x20; tree[1] = (tb.size and 0xff).toByte(); tree[2] = (tb.size shr 8).toByte()
-        tb.copyInto(tree, 3)
-        val resources = b.copyOfRange(0x27 + tl, end)
-        val hdr = b.copyOfRange(0, HDR)
-        put32(hdr, 0x18, (tree.size + resources.size + HDR).toLong())
-        put32(hdr, 0x00, crcRaw(hdr.copyOfRange(4, HDR) + tree))
-        return hdr + tree + resources + hdr
+        val kids = top(b)?.firstOrNull { it.tag == 0x22 }?.let { nodes(it.v) } ?: return null
+        val calmed = calmKids(kids)
+        if (calmed.size == kids.size && calmed.indices.all { calmed[it].v.contentEquals(kids[it].v) }) return null
+        return withAod(b, calmed)
     }
 
     private fun shift(tag: Int, v0: ByteArray, delta: Int, res: Set<Long>, depth: Int): ByteArray {

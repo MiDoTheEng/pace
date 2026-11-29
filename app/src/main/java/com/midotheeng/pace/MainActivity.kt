@@ -549,6 +549,9 @@ private fun SettingsTab(tick: Long) {
             Toggle("New faces: show the full face in always-on mode", prefs.sp.getBoolean("full_face_aod", false)) {
                 prefs.sp.edit().putBoolean("full_face_aod", it).apply()
             }
+            Toggle("No flicker: freeze animations and hide seconds & heart rate in always-on mode", prefs.sp.getBoolean("calm_aod", true)) {
+                prefs.sp.edit().putBoolean("calm_aod", it).apply()
+            }
             Text(
                 "The default for faces you install. You can also switch each face on its own under “On your watch” (Full AOD). The whole face stays on screen, so the " +
                     "watch battery drains much faster. Seconds are left out (they'd freeze). Experimental: if the " +
