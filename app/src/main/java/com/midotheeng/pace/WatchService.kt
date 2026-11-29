@@ -185,7 +185,6 @@ class WatchService : Service(), WatchEvents {
             faces.busy -> "Already installing a face, please wait."
             else -> {
                 var data = bytes!!
-                // No always-on screen (or an empty one)? Build one from the face's own clock.
                 // Faces are sent exactly as downloaded. (Pace's own always-on screens are switched off:
                 // they were never verified on a real watch and are the likely cause of a watch reset.)
                 if (Aod.madeByPace(data)) {
@@ -193,6 +192,11 @@ class WatchService : Service(), WatchEvents {
                     return
                 }
                 try { if (uri.scheme != "file") FaceLibrary.save(this, shown, data) } catch (_: Exception) {}
+                // Optional, off by default: keep the whole face on screen in always-on mode.
+                // Only the copy sent to the watch is changed; the gallery keeps the original.
+                if (prefs.sp.getBoolean("full_face_aod", false)) {
+                    data = Aod.fullCopy(data) ?: data.also { Live.faceStatus = "Couldn't make a full-face always-on screen for “$shown”; sending it as it is." }
+                }
                 val send = data
                 watch.handler.post { faces.start(send, shown) }
                 "Starting…"

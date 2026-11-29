@@ -435,7 +435,7 @@ private fun OnWatchList(prefs: Prefs) {
                     color = Dim, fontSize = 11.sp,
                 )
             }
-            TextButton(onClick = { confirm = d }) { Text("Delete", color = Danger) }
+            if (!d.builtIn) TextButton(onClick = { confirm = d }) { Text("Delete", color = Danger) }
         }
     }
     confirm?.let { d ->
@@ -526,6 +526,19 @@ private fun SettingsTab(tick: Long) {
             Toggle("All-day heart rate", prefs.hrAllDay) { prefs.hrAllDay = it; WatchService.start(ctx, WatchService.ACTION_HEALTH) }
             Toggle("All-day SpO2", prefs.spo2AllDay) { prefs.spo2AllDay = it; WatchService.start(ctx, WatchService.ACTION_HEALTH) }
             Toggle("Stress", prefs.stressAllDay) { prefs.stressAllDay = it; WatchService.start(ctx, WatchService.ACTION_HEALTH) }
+        }
+
+        Panel {
+            Section("ALWAYS-ON DISPLAY")
+            Toggle("Show the full watch face in always-on mode", prefs.sp.getBoolean("full_face_aod", false)) {
+                prefs.sp.edit().putBoolean("full_face_aod", it).apply()
+            }
+            Text(
+                "Applies to faces you install or re-send from now on. The whole face stays on screen, so the " +
+                    "watch battery drains much faster. Seconds are left out (they'd freeze). Experimental: if the " +
+                    "watch restarts on its own, turn this off and re-send the face. Turn on always-on display in the watch's settings too.",
+                color = Dim, fontSize = 12.sp,
+            )
         }
 
         Panel {

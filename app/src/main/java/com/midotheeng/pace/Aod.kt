@@ -190,6 +190,44 @@ object Aod {
         return u32(img.v, 21) == last && last > 0
     }
 
+    private val SECONDS = setOf(0x12, 0x72, 0x0F)
+
+    /**
+     * Always-on screen = the normal face itself (like the face editor's "add always-on", which
+     * starts as a copy of the main screen). No new images: it points at the same ones, so it needs
+     * the same watch memory as the face already uses. Seconds are left out (they'd freeze).
+     */
+    fun fullCopy(b: ByteArray): ByteArray? {
+        val top = top(b) ?: return null
+        val tl = u16(b, 0x25)
+        val main = top.firstOrNull { it.tag == 0x21 }?.let { nodes(it.v) } ?: return null
+        if (main.none { it.tag == 0x28 }) return null // the watch needs a preview on every screen
+        val kids = main.filter { it.tag == 0x28 || (ids(it.v) intersect SECONDS).isEmpty() }
+        val out = ArrayList<N>()
+        for (n in top) {
+            if (n.tag == 0x22) continue
+            out.add(n)
+            if (n.tag == 0x21) out.add(N(0x22, enc(kids)))
+        }
+        val body = enc(out)
+        if (body.size > 0xFFFF) return null
+        val delta = body.size - tl
+        val res = HashSet<Long>()
+        var off = 0x27 + tl
+        val end = b.size - HDR
+        while (off + 8 <= end) { res.add(off.toLong()); off += 8 + u32(b, off + 4).toInt() }
+        if (off != end) return null
+        val tb = enc(out.map { N(it.tag, shift(it.tag, it.v, delta, res, 0)) })
+        val tree = ByteArray(3 + tb.size)
+        tree[0] = 0x20; tree[1] = (tb.size and 0xff).toByte(); tree[2] = (tb.size shr 8).toByte()
+        tb.copyInto(tree, 3)
+        val resources = b.copyOfRange(0x27 + tl, end)
+        val hdr = b.copyOfRange(0, HDR)
+        put32(hdr, 0x18, (tree.size + resources.size + HDR).toLong())
+        put32(hdr, 0x00, crcRaw(hdr.copyOfRange(4, HDR) + tree))
+        return hdr + tree + resources + hdr
+    }
+
     /** Takes seconds and heart rate out of a face's own always-on screen (they make it flicker). */
     fun calm(b: ByteArray): ByteArray? {
         val top = top(b) ?: return null
