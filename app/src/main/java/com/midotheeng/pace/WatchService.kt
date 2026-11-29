@@ -190,10 +190,6 @@ class WatchService : Service(), WatchEvents {
                 var data = bytes!!
                 // Faces are sent exactly as downloaded. (Pace's own always-on screens are switched off:
                 // they were never verified on a real watch and are the likely cause of a watch reset.)
-                if (Aod.madeByPace(data)) {
-                    Live.faceStatus = "This copy of “$shown” has an always-on screen from an older Pace. Get it again from the Face Store."
-                    return
-                }
                 try { if (uri.scheme != "file") FaceLibrary.save(this, shown, data) } catch (_: Exception) {}
                 // Optional, off by default: keep the whole face on screen in always-on mode.
                 // Only the copy sent to the watch is changed; the gallery keeps the original.
@@ -213,7 +209,7 @@ class WatchService : Service(), WatchEvents {
         Thread {
             try {
                 FaceLibrary.list(this).forEach { f ->
-                    if (try { Aod.madeByPace(f.readBytes()) } catch (_: Exception) { false }) { f.delete(); FaceLibrary.preview(f).delete() }
+                    // (no longer deletes anything: the old check flagged normal faces)
                 }
             } catch (_: Exception) {}
             prefs.sp.edit().putBoolean("aod_cleanup_done", true).putBoolean("auto_aod", false).apply()
