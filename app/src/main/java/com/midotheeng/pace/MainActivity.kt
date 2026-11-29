@@ -403,6 +403,31 @@ private fun OnWatchList(prefs: Prefs) {
     val ctx = LocalContext.current
     val dials = WatchDials.list(prefs)
     var confirm by remember { mutableStateOf<WatchDial?>(null) }
+    var askFull by remember { mutableStateOf<java.io.File?>(null) }
+    askFull?.let { lib ->
+        AlertDialog(
+            onDismissRequest = { askFull = null },
+            title = { Text("Full face in always-on mode") },
+            text = {
+                Text(
+                    "The always-on screen becomes the normal face (animations frozen, no seconds), which uses much more watch battery.\n\n" +
+                        "Earlier tries made your watch reset its faces. This version builds it the way the face editor does " +
+                        "(separate image copies), which should avoid that, but it's new. If the watch resets, open Pace and tap your " +
+                        "faces to put them back, and turn this off."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    prefs.sp.edit().putBoolean("full_aod2_warned", true).apply()
+                    ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE)
+                        .setData(Uri.fromFile(lib)).putExtra(WatchService.EXTRA_LABEL, FaceLibrary.nameOf(lib))
+                        .putExtra(WatchService.EXTRA_FULL_AOD, true))
+                    askFull = null
+                }) { Text("Try it") }
+            },
+            dismissButton = { TextButton(onClick = { askFull = null }) { Text("Cancel") } },
+        )
+    }
     Spacer(Modifier.height(14.dp))
     Text("ON YOUR WATCH  ·  tap one to use it", color = Red, fontFamily = Mono, fontSize = 11.sp)
     if (dials.isEmpty()) {
@@ -438,6 +463,18 @@ private fun OnWatchList(prefs: Prefs) {
                         when (aod) { AodState.CLOCK -> " · AOD ✓"; AodState.EMPTY -> " · AOD empty"; AodState.NONE -> " · no AOD"; null -> "" },
                     color = Dim, fontSize = 11.sp,
                 )
+            }
+            if (lib != null) {
+                val full = prefs.sp.getBoolean("full_aod2_${FaceLibrary.nameOf(lib)}", false)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Full AOD", fontSize = 9.sp, color = Dim, fontFamily = Mono)
+                    Switch(full, { on ->
+                        if (on && !prefs.sp.getBoolean("full_aod2_warned", false)) askFull = lib
+                        else ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE)
+                            .setData(Uri.fromFile(lib)).putExtra(WatchService.EXTRA_LABEL, FaceLibrary.nameOf(lib))
+                            .putExtra(WatchService.EXTRA_FULL_AOD, on))
+                    }, modifier = Modifier.scale(0.8f))
+                }
             }
             if (!d.builtIn) TextButton(onClick = { confirm = d }) { Text("Delete", color = Danger) }
         }
@@ -535,14 +572,11 @@ private fun SettingsTab(tick: Long) {
         Panel {
             Section("ALWAYS-ON DISPLAY")
             Text(
-                "Pace sends faces exactly as their creators made them. Pace's own always-on changes " +
-                    "(full face, no flicker) made the watch reset its faces, so they're removed. For a custom " +
-                    "always-on screen, edit the face at fmc.tools (Add always-on), download the .bin and install it " +
-                    "with Face Store → From file.",
+                "Faces are sent exactly as their creators made them. To show the whole face in always-on mode, " +
+                    "use the Full AOD switch next to a face under “On your watch” on the Today page. " +
+                    "Turn on always-on display in the watch's settings too.",
                 color = Dim, fontSize = 12.sp,
             )
-            Spacer(Modifier.height(8.dp))
-            PillButton("OPEN FACE EDITOR", Line) { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://fmc.tools"))) }
         }
 
         Panel {
