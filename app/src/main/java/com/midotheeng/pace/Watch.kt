@@ -48,6 +48,27 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
     @Volatile var state = LinkState.OFF
         private set
 
+    /** Time we last heard anything from the watch. */
+    @Volatile var lastRx = 0L
+        private set
+
+    /**
+     * Make sure "Connected" is real: ask the watch something small; if it doesn't answer, the link
+     * is dead even though Android still reports it, so drop it and reconnect.
+     */
+    fun checkAlive() = handler.post {
+        if (state != LinkState.READY) return@post
+        val asked = System.currentTimeMillis()
+        send(Cmd.FIRMWARE_VERSION_GET, ByteArray(0))
+        handler.postDelayed({
+            if (state == LinkState.READY && lastRx < asked) {
+                Log.w(TAG, "watch didn't answer, reconnecting")
+                closeGatt(); setState(LinkState.OFF)
+                if (wanted) { retries = 0; handler.postDelayed({ if (wanted && gatt == null) connect() }, 1000) }
+            }
+        }, 12_000)
+    }
+
     // --- operation queue: Android allows one GATT operation at a time ---
     private sealed class Op {
         class Write(val uuid: UUID, val data: ByteArray) : Op()
@@ -366,6 +387,7 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
     private fun incoming(g: BluetoothGatt, uuid: UUID, value: ByteArray) {
         handler.post {
             if (g != gatt) return@post
+            lastRx = System.currentTimeMillis()
             when (uuid) {
                 Uuids.CMD_READ -> codec.decode(value)?.let { (cmd, p) ->
                     try { handle(cmd, p) } catch (e: Exception) { Log.e(TAG, "handler crashed for $cmd", e) }

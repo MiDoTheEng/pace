@@ -92,6 +92,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Opening the app double-checks the link, so "Connected" is never a stale claim.
+        WatchService.instance?.checkLink()
         val p = Prefs(this)
         if (p.address != null) {
             WatchService.start(this, if (System.currentTimeMillis() - p.lastSync > 5 * 60_000) WatchService.ACTION_SYNC else null)

@@ -122,6 +122,8 @@ class WatchService : Service(), WatchEvents {
         override fun run() {
             if (watch.state == LinkState.READY && !sync.running && System.currentTimeMillis() - prefs.lastSync > 25 * 60_000) sync.start()
             if (watch.state == LinkState.OFF && prefs.address != null) watch.connect()
+            // quiet health check: only if we haven't heard from the watch for a while
+            if (watch.state == LinkState.READY && System.currentTimeMillis() - watch.lastRx > PERIOD) watch.checkAlive()
             main.postDelayed(this, PERIOD)
         }
     }
@@ -307,6 +309,8 @@ class WatchService : Service(), WatchEvents {
         b.put(artist); b.put(ByteArray(64 - artist.size))
         watch.send(Cmd.MUSIC_INFO_SET, b.array())
     }
+
+    fun checkLink() { watch.checkAlive() }
 
     /** Called by the notification listener. */
     fun notifyWatch(icon: Int, title: String, body: String, whenMs: Long) {
