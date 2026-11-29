@@ -115,7 +115,10 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
         wanted = true
         if (gatt != null) return@post
         val addr = prefs.address ?: return@post
-        val dev: BluetoothDevice = try { adapter?.getRemoteDevice(addr) } catch (e: Exception) { null } ?: return@post
+        // With Bluetooth off a connection attempt can't work and leaves a dead handle behind;
+        // we try again the moment Bluetooth comes back (see onBluetooth).
+        if (adapter?.isEnabled != true) { setState(LinkState.OFF); return@post }
+        val dev: BluetoothDevice = try { adapter!!.getRemoteDevice(addr) } catch (e: Exception) { null } ?: return@post
         setState(LinkState.CONNECTING)
         // First try a direct (fast) connection, after that let Android reconnect in the background.
         val auto = retries > 0
@@ -129,6 +132,23 @@ class Watch(private val ctx: Context, private val prefs: Prefs, private val even
             Log.i(TAG, "direct connect timed out, switching to background reconnect")
             closeGatt(); retries++; connect()
         }
+    }
+
+    /** Phone Bluetooth switched off/on: drop the dead link, then reconnect straight away when it's back. */
+    fun onBluetooth(on: Boolean) {
+        handler.post {
+            closeGatt()
+            setState(LinkState.OFF)
+            if (on && wanted) {
+                retries = 0 // fast, direct attempt first
+                handler.postDelayed({ if (wanted && gatt == null) connect() }, 1500)
+            }
+        }
+    }
+
+    /** The phone just saw the watch (e.g. back in range): if we're waiting, connect now. */
+    fun kick() = handler.post {
+        if (wanted && state == LinkState.OFF && gatt == null) { retries = 0; connect() }
     }
 
     fun disconnect(): Boolean = handler.post {

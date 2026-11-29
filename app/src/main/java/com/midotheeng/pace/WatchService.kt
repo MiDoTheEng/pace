@@ -71,6 +71,10 @@ class WatchService : Service(), WatchEvents {
         watch = Watch(this, prefs, this)
         faces = FaceUploader(watch, prefs, onFull = { Live.full.value = it }, onDone = { name, ok -> if (ok) { prefs.sp.edit().putString("current_face", FaceLibrary.safe(name)).apply(); Live.bump() } }) { msg -> Live.faceStatus = msg }
         sync = Sync(this, watch) { Live.syncing = sync.running; Live.bump(); updateStatus() }
+        ContextCompat.registerReceiver(this, btReceiver, IntentFilter().apply {
+            addAction(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED)
+        }, ContextCompat.RECEIVER_EXPORTED)
         ContextCompat.registerReceiver(this, timeReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -106,6 +110,7 @@ class WatchService : Service(), WatchEvents {
         instance = null
         main.removeCallbacksAndMessages(null)
         try { unregisterReceiver(timeReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(btReceiver) } catch (_: Exception) {}
         music?.stop()
         stopRing()
         watch.quit()
@@ -118,6 +123,23 @@ class WatchService : Service(), WatchEvents {
             if (watch.state == LinkState.READY && !sync.running && System.currentTimeMillis() - prefs.lastSync > 25 * 60_000) sync.start()
             if (watch.state == LinkState.OFF && prefs.address != null) watch.connect()
             main.postDelayed(this, PERIOD)
+        }
+    }
+
+    private val btReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED ->
+                    when (i.getIntExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE, -1)) {
+                        android.bluetooth.BluetoothAdapter.STATE_ON -> watch.onBluetooth(true)
+                        android.bluetooth.BluetoothAdapter.STATE_TURNING_OFF, android.bluetooth.BluetoothAdapter.STATE_OFF -> watch.onBluetooth(false)
+                    }
+                android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                    @Suppress("DEPRECATION")
+                    val d: android.bluetooth.BluetoothDevice? = i.getParcelableExtra(android.bluetooth.BluetoothDevice.EXTRA_DEVICE)
+                    if (d?.address.equals(prefs.address, ignoreCase = true)) watch.kick()
+                }
+            }
         }
     }
 
