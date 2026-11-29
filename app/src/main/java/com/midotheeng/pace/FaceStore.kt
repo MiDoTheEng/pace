@@ -291,10 +291,6 @@ fun FaceStoreDialog(onDismiss: () -> Unit) {
                         },
                         fontSize = 13.sp, textAlign = TextAlign.Center,
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Show the full face in always-on mode", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        Switch(fullAod, { fullAod = it })
-                    }
                     if (f.name.contains("3 pro", true)) Text("Made for the Watch 3 Pro — may not fit perfectly.", fontSize = 12.sp)
                 }
             },
@@ -314,8 +310,7 @@ fun FaceStoreDialog(onDismiss: () -> Unit) {
                         if (saved == null) Live.faceStatus = "Couldn't download “${f.name}”, or it isn't a Watch Pro 2 face."
                         else {
                             ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE)
-                                .setData(Uri.fromFile(saved)).putExtra(WatchService.EXTRA_LABEL, FaceLibrary.nameOf(saved))
-                                .putExtra(WatchService.EXTRA_FULL_AOD, fullAod))
+                                .setData(Uri.fromFile(saved)).putExtra(WatchService.EXTRA_LABEL, FaceLibrary.nameOf(saved)))
                             chosen = null
                         }
                     }

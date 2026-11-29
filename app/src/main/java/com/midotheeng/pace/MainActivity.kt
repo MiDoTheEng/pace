@@ -439,18 +439,6 @@ private fun OnWatchList(prefs: Prefs) {
                     color = Dim, fontSize = 11.sp,
                 )
             }
-            if (lib != null) {
-                val full = prefs.sp.getBoolean("full_aod_${FaceLibrary.nameOf(lib)}", prefs.sp.getBoolean("full_face_aod", false))
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Full AOD", fontSize = 9.sp, color = Dim, fontFamily = Mono)
-                    Switch(full, { on ->
-                        // re-send this face with (or without) the full face as its always-on screen
-                        ctx.startService(Intent(ctx, WatchService::class.java).setAction(WatchService.ACTION_FACE)
-                            .setData(Uri.fromFile(lib)).putExtra(WatchService.EXTRA_LABEL, FaceLibrary.nameOf(lib))
-                            .putExtra(WatchService.EXTRA_FULL_AOD, on))
-                    }, modifier = Modifier.scale(0.8f))
-                }
-            }
             if (!d.builtIn) TextButton(onClick = { confirm = d }) { Text("Delete", color = Danger) }
         }
     }
@@ -546,18 +534,15 @@ private fun SettingsTab(tick: Long) {
 
         Panel {
             Section("ALWAYS-ON DISPLAY")
-            Toggle("New faces: show the full face in always-on mode", prefs.sp.getBoolean("full_face_aod", false)) {
-                prefs.sp.edit().putBoolean("full_face_aod", it).apply()
-            }
-            Toggle("No flicker: freeze animations and hide seconds & heart rate in always-on mode", prefs.sp.getBoolean("calm_aod", true)) {
-                prefs.sp.edit().putBoolean("calm_aod", it).apply()
-            }
             Text(
-                "The default for faces you install. You can also switch each face on its own under “On your watch” (Full AOD). The whole face stays on screen, so the " +
-                    "watch battery drains much faster. Seconds are left out (they'd freeze). Experimental: if the " +
-                    "watch restarts on its own, turn this off and re-send the face. Turn on always-on display in the watch's settings too.",
+                "Pace sends faces exactly as their creators made them. Pace's own always-on changes " +
+                    "(full face, no flicker) made the watch reset its faces, so they're removed. For a custom " +
+                    "always-on screen, edit the face at fmc.tools (Add always-on), download the .bin and install it " +
+                    "with Face Store → From file.",
                 color = Dim, fontSize = 12.sp,
             )
+            Spacer(Modifier.height(8.dp))
+            PillButton("OPEN FACE EDITOR", Line) { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://fmc.tools"))) }
         }
 
         Panel {

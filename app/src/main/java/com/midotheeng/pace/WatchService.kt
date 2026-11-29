@@ -197,14 +197,8 @@ class WatchService : Service(), WatchEvents {
                 try { if (uri.scheme != "file") FaceLibrary.save(this, shown, data) } catch (_: Exception) {}
                 // Optional, off by default: keep the whole face on screen in always-on mode.
                 // Only the copy sent to the watch is changed; the gallery keeps the original.
-                val key = "full_aod_${FaceLibrary.safe(shown)}"
-                if (fullAod != null) { prefs.sp.edit().putBoolean(key, fullAod).apply(); Live.bump() }
-                if (prefs.sp.getBoolean(key, prefs.sp.getBoolean("full_face_aod", false))) {
-                    data = Aod.fullCopy(data) ?: data.also { Live.faceStatus = "Couldn't make a full-face always-on screen for “$shown”; sending it as it is." }
-                } else if (prefs.sp.getBoolean("calm_aod", true)) {
-                    // stop always-on flicker: no seconds, heart rate or animations there
-                    Aod.calm(data)?.let { data = it }
-                }
+                // Faces are sent exactly as their creators made them. Pace-edited always-on screens
+                // made the watch wipe its faces twice, so Pace no longer changes face files at all.
                 val send = data
                 watch.handler.post { faces.start(send, shown) }
                 "Starting…"
