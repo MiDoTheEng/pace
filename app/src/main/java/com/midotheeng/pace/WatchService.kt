@@ -200,15 +200,6 @@ class WatchService : Service(), WatchEvents {
                 // Faces are sent exactly as their creators made them, unless you switch on "Full-face
                 // always-on" for that face: then the always-on screen becomes the normal face with its
                 // OWN copies of every image (earlier versions shared images and made the watch reset).
-                val key = "full_aod2_${FaceLibrary.safe(shown)}"
-                if (fullAod != null) { prefs.sp.edit().putBoolean(key, fullAod).apply(); Live.bump() }
-                if (prefs.sp.getBoolean(key, false)) {
-                    val full = Aod.fullFace(data)
-                    if (full == null) {
-                        Live.faceStatus = "“$shown” can't get a full-face always-on screen; sending it as it is."
-                        prefs.sp.edit().putBoolean(key, false).apply()
-                    } else data = full
-                }
                 val send = data
                 watch.handler.post { faces.start(send, shown) }
                 "Starting…"
