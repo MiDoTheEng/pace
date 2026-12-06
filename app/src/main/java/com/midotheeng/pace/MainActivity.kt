@@ -562,12 +562,90 @@ private fun SettingsTab(tick: Long) {
             }
         }
 
+        if (prefs.address != null) Panel {
+            Section("PHONE LINK (CALLS & BATTERY WIDGET)")
+            PhoneLink(prefs)
+        }
+
         Text(
             "Pace is free software (AGPL-3.0). The watch protocol comes from the Gadgetbridge project.",
             color = Dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp),
         )
     }
     if (showApps) AppPicker(prefs) { showApps = false; Live.bump() }
+}
+
+private fun isWatchName(n: String?, prefs: Prefs) =
+    n != null && (n.contains("CMF", true) || n.contains("Watch Pro", true) || (prefs.watchName != null && n.equals(prefs.watchName, true)))
+
+@android.annotation.SuppressLint("MissingPermission")
+private fun linkedWatch(ctx: Context, prefs: Prefs): String? = try {
+    (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter?.bondedDevices
+        ?.firstOrNull { isWatchName(it.name, prefs) }?.name
+} catch (_: SecurityException) { null }
+
+/** Classic Bluetooth bond with the watch, so Android lists it as a device (calls, battery widget). */
+@android.annotation.SuppressLint("MissingPermission")
+@Composable
+private fun PhoneLink(prefs: Prefs) {
+    val ctx = LocalContext.current
+    var linked by remember { mutableStateOf(linkedWatch(ctx, prefs)) }
+    var searching by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf<String?>(null) }
+    val adapter = remember { (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter }
+
+    if (searching) DisposableEffect(Unit) {
+        var asked = false
+        val rx = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                when (i.action) {
+                    android.bluetooth.BluetoothDevice.ACTION_FOUND -> {
+                        val d: android.bluetooth.BluetoothDevice? = if (Build.VERSION.SDK_INT >= 33)
+                            i.getParcelableExtra(android.bluetooth.BluetoothDevice.EXTRA_DEVICE, android.bluetooth.BluetoothDevice::class.java)
+                        else @Suppress("DEPRECATION") i.getParcelableExtra(android.bluetooth.BluetoothDevice.EXTRA_DEVICE)
+                        if (!asked && d != null && d.type != android.bluetooth.BluetoothDevice.DEVICE_TYPE_LE && isWatchName(d.name, prefs)) {
+                            asked = true
+                            try { adapter?.cancelDiscovery() } catch (_: SecurityException) {}
+                            note = "Accept the pairing on the phone and the watch"
+                            d.createBond()
+                        }
+                    }
+                    android.bluetooth.BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
+                        linked = linkedWatch(ctx, prefs)
+                        if (linked != null) { searching = false; note = null }
+                    }
+                    android.bluetooth.BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> if (!asked) {
+                        searching = false
+                        note = "Watch not found. Wake the watch screen, keep it close and try again."
+                    }
+                }
+            }
+        }
+        val f = android.content.IntentFilter().apply {
+            addAction(android.bluetooth.BluetoothDevice.ACTION_FOUND)
+            addAction(android.bluetooth.BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+            addAction(android.bluetooth.BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+        }
+        androidx.core.content.ContextCompat.registerReceiver(ctx, rx, f, androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
+        try { adapter?.startDiscovery() } catch (_: SecurityException) { searching = false }
+        onDispose {
+            try { adapter?.cancelDiscovery() } catch (_: SecurityException) {}
+            ctx.unregisterReceiver(rx)
+        }
+    }
+
+    Text(
+        when {
+            linked != null -> "Linked as \"$linked\". The watch shows in the phone's Bluetooth devices and battery widget."
+            searching -> note ?: "Looking for the watch… wake its screen."
+            else -> note ?: "Not linked. Link it so the phone lists the watch (calls and battery widget)."
+        },
+        color = Dim, fontSize = 13.sp,
+    )
+    if (linked == null && !searching) {
+        Spacer(Modifier.height(10.dp))
+        PillButton("LINK TO PHONE", Line) { note = null; searching = true }
+    }
 }
 
 @Composable
