@@ -29,6 +29,23 @@ class StravaWebActivity : Activity() {
     private lateinit var banner: TextView
     private var starts: LongArray = LongArray(0)
     private var handedOver = false
+    private var injecting = false
+    private var index = 0
+    private var polls = 0
+
+    private fun pressSave() {
+        web.evaluateJavascript(StravaJs.SAVE) { r ->
+            when {
+                r?.contains("duplicate") == true -> {
+                    Db.get(this).setWorkoutStatus(starts[index], "uploaded", null, null); Live.bump()
+                    banner.text = "Already on Strava ✓"
+                }
+                r?.contains("clicked") == true -> banner.text = "Saving…"
+                ++polls < 25 -> web.postDelayed(::pressSave, 2000)
+                else -> banner.text = "Check the page below and tap “Save & View”."
+            }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,19 +101,19 @@ class StravaWebActivity : Activity() {
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
                 if (starts.isEmpty()) { callback.onReceiveValue(null); return true }
                 val db = Db.get(this@StravaWebActivity)
-                val uris = starts.toList().mapNotNull { db.workout(it) }.map { w ->
+                val uris = listOfNotNull(db.workout(starts.getOrElse(index) { starts[0] })).map { w ->
                     FileProvider.getUriForFile(this@StravaWebActivity, "$packageName.files", Tcx.write(this@StravaWebActivity, w))
                 }
                 callback.onReceiveValue(uris.toTypedArray())
                 handedOver = true
-                starts.forEach { db.setWorkoutStatus(it, "sent") }
+                db.setWorkoutStatus(starts.getOrElse(index) { starts[0] }, "sent")
                 Live.bump()
                 banner.text = "Files handed to Strava ✓  Check the details below and tap “Save & View”."
                 return true
             }
         }
         banner.text = if (starts.isEmpty()) "Log in to Strava once. Pace remembers it for uploads."
-        else "Sending ${starts.size} workout${if (starts.size > 1) "s" else ""}. Log in if asked, then Pace picks the files for you."
+        else "Sending ${starts.size} workout${if (starts.size > 1) "s" else ""}. Log in if asked; Pace does the rest."
         web.loadUrl(if (starts.isEmpty()) "https://www.strava.com/login" else UPLOAD_URL)
     }
 
@@ -118,21 +135,28 @@ class StravaWebActivity : Activity() {
 
     private fun onUrl(url: String) {
         when {
-            url.contains("/upload/select") && !handedOver && starts.isNotEmpty() -> {
-                // Open the file picker automatically; Pace answers it with the workout files.
+            url.contains("/upload/select") && !injecting && index < starts.size -> {
+                // Put the workout file straight into the page: no file picker, no tapping.
+                injecting = true
                 web.postDelayed({
-                    web.evaluateJavascript(
-                        "(function(){var i=document.querySelector('input[type=file]');if(i){i.click();return 1}return 0})()", null,
-                    )
+                    val w = Db.get(this).workout(starts[index])
+                    if (w == null) { injecting = false; return@postDelayed }
+                    web.evaluateJavascript(StravaJs.inject(this, w)) { r ->
+                        if (r?.contains("ok") == true) {
+                            handedOver = true
+                            banner.text = "Sending “${w.name}” to Strava…"
+                            web.postDelayed(::pressSave, 3000)
+                        } else { injecting = false; banner.text = "Tap “Choose file” to pick the workout." }
+                    }
                 }, 1200)
-                banner.text = "If the file picker doesn't open by itself, tap “Choose files”."
             }
-            Regex("/activities/(\\d+)").containsMatchIn(url) && handedOver -> {
-                val id = Regex("/activities/(\\d+)").find(url)!!.groupValues[1].toLong()
+            StravaJs.activityId(url) != null && handedOver -> {
                 val db = Db.get(this)
-                if (starts.size == 1) db.setWorkoutStatus(starts[0], "uploaded", id, null)
+                db.setWorkoutStatus(starts[index], "uploaded", StravaJs.activityId(url), null)
                 Live.bump()
-                banner.text = "Saved on Strava ✓  You can close this."
+                index++; injecting = false; polls = 0
+                if (index < starts.size) { banner.text = "Saved ✓  Sending the next one…"; web.loadUrl(UPLOAD_URL) }
+                else banner.text = "Saved on Strava ✓  You can close this."
             }
             starts.isEmpty() && (url.contains("/dashboard") || url.contains("/onboarding") || url.contains("/athletes/")) -> {
                 Prefs(this).sp.edit().putBoolean("strava_web_login", true).apply()

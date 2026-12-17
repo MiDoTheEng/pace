@@ -101,11 +101,15 @@ class Sync(private val ctx: Context, private val watch: Watch, private val onCha
         newWorkouts.clear()
         onChange()
         queued.forEach { Uploader.upload(ctx, it.start, onChange) }
-        if (fresh.isNotEmpty()) notifyNew(fresh)
+        // Free route: send in the background with the saved Strava login; only ask if that fails.
+        if (fresh.isNotEmpty() && !StravaAuto.start(ctx, fresh.map { it.start }) { left ->
+                val db = Db.get(ctx); notifyNew(left.mapNotNull { db.workout(it) })
+            }) notifyNew(fresh)
     }
 
     /** Free route: one tap opens Strava's upload page with the files ready. */
     private fun notifyNew(list: List<Workout>) {
+        if (list.isEmpty()) return
         val starts = list.map { it.start }.toLongArray()
         val pi = android.app.PendingIntent.getActivity(
             ctx, 4, android.content.Intent(ctx, StravaWebActivity::class.java).putExtra(StravaWebActivity.EXTRA_STARTS, starts),
