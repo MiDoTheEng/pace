@@ -199,7 +199,7 @@ private fun TodayTab(scroll: androidx.compose.foundation.ScrollState, onScan: ()
     val db = remember { Db.get(ctx) }
 
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Header("PACE")
+        Header("CMF")
 
         Live.message?.let { Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.errorContainer).padding(14.dp)) { Text(it, color = MaterialTheme.colorScheme.onErrorContainer) } }
 
