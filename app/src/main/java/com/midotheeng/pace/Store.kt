@@ -31,6 +31,7 @@ class Prefs(ctx: Context) {
     var notifAllApps: Boolean by bool("notif_all_apps", false)
     var forwardCalls: Boolean by bool("forward_calls", true)
     var musicControl: Boolean by bool("music", true)
+    var clock12: Boolean by bool("clock12", true)
 
     // health monitoring
     var hrAllDay: Boolean by bool("hr_all_day", true)

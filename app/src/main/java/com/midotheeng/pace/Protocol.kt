@@ -62,6 +62,7 @@ enum class Cmd(val c1: Int, val c2: Int) {
     SPO2(0x0055, 0x0001),
     STRESS(0x009d, 0x0001),
     TIME(0xffff, 0x8004),
+    TIME_FORMAT(0x005f, 0x0001), // 0 = 24-hour, 1 = 12-hour (from Gadgetbridge)
     WORKOUT_GPS(0xffff, 0xa05a),
     WORKOUT_SUMMARY(0x0057, 0x0001),
     // watch face upload (data channel)

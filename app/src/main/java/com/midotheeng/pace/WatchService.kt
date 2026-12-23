@@ -88,6 +88,7 @@ class WatchService : Service(), WatchEvents {
             ACTION_FIND -> if (watch.state == LinkState.READY) watch.send(Cmd.FIND_WATCH, ByteArray(0))
             ACTION_REPAIR -> { watch.disconnect(); applyHealthOnReady = true; main.postDelayed({ watch.connect() }, 800) }
             ACTION_HEALTH -> applyHealth()
+            ACTION_TIME -> if (watch.state == LinkState.READY) sendTime()
             ACTION_STOP_RING -> stopRing()
             ACTION_FACE -> intent?.data?.let {
                 val full = if (intent.hasExtra(EXTRA_FULL_AOD)) intent.getBooleanExtra(EXTRA_FULL_AOD, false) else null
@@ -274,6 +275,7 @@ class WatchService : Service(), WatchEvents {
         b.putInt((now / 1000).toInt())
         b.putInt(TimeZone.getDefault().getOffset(now))
         watch.send(Cmd.TIME, b.array())
+        watch.send(Cmd.TIME_FORMAT, byteArrayOf(if (prefs.clock12) 1 else 0))
     }
 
     @SuppressLint("MissingPermission")
@@ -429,6 +431,7 @@ class WatchService : Service(), WatchEvents {
         const val ACTION_FIND = "find"
         const val ACTION_REPAIR = "repair"
         const val ACTION_HEALTH = "health"
+        const val ACTION_TIME = "time"
         const val ACTION_STOP_RING = "stop_ring"
         const val ACTION_STOP = "stop"
         const val ACTION_FACE = "face"

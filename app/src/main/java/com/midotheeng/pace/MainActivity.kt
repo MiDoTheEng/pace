@@ -549,6 +549,8 @@ private fun SettingsTab(tick: Long) {
 
         Panel {
             Section("WATCH")
+            Toggle("12-hour clock (AM/PM)", prefs.clock12) { prefs.clock12 = it; WatchService.start(ctx, WatchService.ACTION_TIME) }
+            Spacer(Modifier.height(6.dp))
             Text(prefs.address?.let { "${prefs.watchName ?: "Watch"} · $it" } ?: "No watch paired", color = Dim, fontSize = 13.sp)
             if (prefs.address != null) {
                 Spacer(Modifier.height(10.dp))
